@@ -318,6 +318,46 @@ func (s *Servicio) Reasignar(ctx context.Context, viajeID operclient.Id, in oper
 	return &operclient.Asignacion{Unidades: unidades, ViajeId: viajeID, Estado: operclient.EstadoViaje(estado)}, nil
 }
 
+// ConLiberacion abre una tx con el rol op_asignacion, corre fn (el cambio de
+// estado del viaje, que este rol puede escribir por la excepción de ADR 31/35) y
+// libera en la MISMA tx la asignación vigente del viaje: marca liberada_en, borra
+// sus reservas y escribe la fila 'liberar' con el motivo (DEC-157 #3). Un viaje
+// sin asignación vigente solo corre fn. Todo o nada.
+func (s *Servicio) ConLiberacion(ctx context.Context, viajeID uuid.UUID, motivo string, fn func(context.Context, pgx.Tx) error) error {
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	var vigenteID uuid.UUID
+	err = tx.QueryRow(ctx,
+		`UPDATE asignacion.asignacion_viaje SET liberada_en = now()
+		  WHERE viaje_id = $1 AND liberada_en IS NULL RETURNING id`, viajeID,
+	).Scan(&vigenteID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("operacion: liberar asignación vigente: %w", err)
+	}
+	if err == nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM asignacion.reserva_recurso WHERE asignacion_id = $1`, vigenteID); err != nil {
+			return fmt.Errorf("operacion: liberar reservas: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO asignacion.historia_asignacion (viaje_id, accion, motivo) VALUES ($1, 'liberar', $2)`,
+			viajeID, motivo,
+		); err != nil {
+			return fmt.Errorf("operacion: registrar historia de liberación: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("operacion: commit cancelación: %w", err)
+	}
+	return nil
+}
+
 // esViolacionExclusion detecta la violación de la restricción de exclusión GiST
 // (SQLSTATE 23P01): una unidad ya reservada en una ventana que se solapa.
 func esViolacionExclusion(err error) bool {

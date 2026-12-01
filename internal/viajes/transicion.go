@@ -131,31 +131,60 @@ func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in opercl
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE viajes.viaje SET estado = $1 WHERE id = $2`, string(destino), id); err != nil {
-		return nil, fmt.Errorf("operacion: actualizar estado: %w", err)
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO viajes.transicion_viaje (viaje_id, de_estado, a_estado, causa, actor_id) VALUES ($1,$2,$3,$4,$5)`,
-		id, estadoAct, string(destino), in.Causa, nullSiVacio(actor),
-	); err != nil {
-		return nil, fmt.Errorf("operacion: registrar transición: %w", err)
-	}
+	// escribir aplica el cambio de estado, su historia y el evento sobre la tx dada.
+	escribir := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE viajes.viaje SET estado = $1 WHERE id = $2`, string(destino), id); err != nil {
+			return fmt.Errorf("operacion: actualizar estado: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO viajes.transicion_viaje (viaje_id, de_estado, a_estado, causa, actor_id) VALUES ($1,$2,$3,$4,$5)`,
+			id, estadoAct, string(destino), in.Causa, nullSiVacio(actor),
+		); err != nil {
+			return fmt.Errorf("operacion: registrar transición: %w", err)
+		}
 
-	payload := map[string]any{
-		"viaje_id":    id.String(),
-		"de_estado":   estadoAct,
-		"a_estado":    string(destino),
-		"cambiado_en": time.Now().UTC(),
+		payload := map[string]any{
+			"viaje_id":    id.String(),
+			"de_estado":   estadoAct,
+			"a_estado":    string(destino),
+			"cambiado_en": time.Now().UTC(),
+		}
+		if in.Causa != nil {
+			payload["causa"] = *in.Causa
+		}
+		if err := s.pub.Publish(ctx, tx, outbox.Event{
+			Tipo:       "viaje.estado_cambiado",
+			Version:    1,
+			AgregadoID: id.String(), // clave de orden = viaje_id
+			Payload:    payload,
+		}); err != nil {
+			return err
+		}
+		return nil
 	}
-	if in.Causa != nil {
-		payload["causa"] = *in.Causa
+	if destino == estados.EstadoCanceladoPorCliente && s.liberador != nil &&
+		(de == estados.EstadoAsignado || de == estados.EstadoAptoParaSalida) {
+		// DEC-157 #3: la reserva de la escolta se libera en la MISMA tx que la
+		// cancelación. El DELETE es de op_asignacion (ADR 31), no de op_viajes: el
+		// cambio corre en la tx de ese rol, que ya puede escribir en viajes.
+		motivo := ""
+		if in.Causa != nil {
+			motivo = *in.Causa
+		}
+		err = s.liberador.ConLiberacion(ctx, id, motivo, func(ctx context.Context, tx pgx.Tx) error {
+			var actual string
+			if err := tx.QueryRow(ctx, `SELECT estado FROM viajes.viaje WHERE id = $1 FOR UPDATE`, id).Scan(&actual); err != nil {
+				return fmt.Errorf("operacion: bloquear viaje: %w", err)
+			}
+			if actual != estadoAct {
+				return platformerrors.NewConflicto("operacion: el viaje cambió de %s a %s mientras se cancelaba", estadoAct, actual)
+			}
+			return escribir(ctx, tx)
+		})
+	} else {
+		err = escribir(ctx, tx)
 	}
-	if err := s.pub.Publish(ctx, tx, outbox.Event{
-		Tipo:       "viaje.estado_cambiado",
-		Version:    1,
-		AgregadoID: id.String(), // clave de orden = viaje_id
-		Payload:    payload,
-	}); err != nil {
+	if err != nil {
 		return nil, err
 	}
 

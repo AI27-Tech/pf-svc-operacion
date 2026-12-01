@@ -179,7 +179,7 @@ func New(p Pools, d Deps) (*Module, error) {
 	m := &Module{
 		pools:      p,
 		deps:       d,
-		viajes:     viajes.NewServicio(p.Viajes, pub),
+		viajes:     viajes.NewServicio(p.Viajes, pub).ConLiberador(asig),
 		asignacion: asig,
 		bitacora:   bitacora.NewServicio(p.Bitacora),
 		// Roster de unidades con su rol dueño op_roster; la guarda de reserva
@@ -745,11 +745,13 @@ func (m *Module) handleReasignar(w http.ResponseWriter, r *http.Request) {
 		escribirError(w, platformerrors.NewValidacion("operacion: cuerpo de la petición inválido: %v", err))
 		return
 	}
-	var actor string
-	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
-		actor = claims.Subject
+	// DEC-157 #1: reasignar tiene la misma facultad que asignar (el alcance ya
+	// lo corrió enAlcance, así que un viaje ajeno da 404 antes que el 403).
+	if err := exigirFacultad(r.Context(), "asignarRecursos"); err != nil {
+		escribirError(w, err)
+		return
 	}
-	a, err := m.asignacion.Reasignar(r.Context(), id, body, actor)
+	a, err := m.asignacion.Reasignar(r.Context(), id, body, auth.ClaimsFromContext(r.Context()).Subject)
 	if err != nil {
 		escribirError(w, err)
 		return
