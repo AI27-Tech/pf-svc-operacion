@@ -37,7 +37,8 @@ func TestTransicionar(t *testing.T) {
 
 	// --- Operación cancela un viaje APROBADO: APROBADO -> CANCELADO_POR_CLIENTE ---
 	vc := crearAprobado(t, ctx, svc)
-	out, err := transicionarInterno(svc, ctx, vc.Id, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE}, "jefe_operativo")
+	motivoOp := "el cliente pidió cancelar por teléfono"
+	out, err := transicionarInterno(svc, ctx, vc.Id, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivoOp}, "jefe_operativo")
 	if err != nil {
 		t.Fatalf("transición APROBADO->CANCELADO_POR_CLIENTE: %v", err)
 	}
@@ -84,7 +85,7 @@ func TestClienteCancelaSuViaje(t *testing.T) {
 	motivo := "ya no necesito el servicio"
 	out, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivo},
-		"cliente", "Cliente", v.ClienteId.String())
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente")
 	if err != nil {
 		t.Fatalf("cliente cancela su viaje: %v", err)
 	}
@@ -111,7 +112,7 @@ func TestTransicionarDevuelvePenalizacion(t *testing.T) {
 	motivo := "ya no necesito el servicio"
 	out, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivo},
-		"cliente", "Cliente", v.ClienteId.String())
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente")
 	if err != nil {
 		t.Fatalf("cliente cancela: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestClienteCancelaSinMotivoRechazado(t *testing.T) {
 	v := crearAprobado(t, ctx, svc)
 	if _, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE},
-		"cliente", "Cliente", v.ClienteId.String()); err == nil {
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente"); err == nil {
 		t.Error("cancelar sin motivo debió rechazarse")
 	}
 	if n := contarEventos(t, ctx, "viaje.estado_cambiado", v.Id.String()); n != 0 {
@@ -149,7 +150,7 @@ func TestClienteCancelaViajeAjenoNoEncontrado(t *testing.T) {
 	otroTenant := uuid.New().String() // distinto del cliente_id del viaje
 	_, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivo},
-		"cliente", "Cliente", otroTenant)
+		"cliente", "Cliente", otroTenant, "sub-cliente")
 	if err == nil {
 		t.Fatal("cancelar un viaje ajeno debió fallar")
 	}
@@ -172,7 +173,7 @@ func TestClienteAristaNoPermitidaRechazada(t *testing.T) {
 	motivo := "intento de arista de operador"
 	if _, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.APROBADO, Causa: &motivo},
-		"cliente", "Cliente", v.ClienteId.String()); platformerrors.AsCategory(err).HTTPStatus() != 403 {
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente"); platformerrors.AsCategory(err).HTTPStatus() != 403 {
 		t.Errorf("un cliente no puede aprobar su viaje: got %v, want 403 (DEC-111 #3)", err)
 	}
 	if n := contarEventos(t, ctx, "viaje.estado_cambiado", v.Id.String()); n != 0 {
@@ -190,7 +191,7 @@ func TestClienteNoRechazaLaEscolta(t *testing.T) {
 	motivo := "no me gusta la escolta"
 	if _, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.ASIGNADO, Causa: &motivo},
-		"cliente", "Cliente", v.ClienteId.String()); platformerrors.AsCategory(err).HTTPStatus() != 403 {
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente"); platformerrors.AsCategory(err).HTTPStatus() != 403 {
 		t.Errorf("el cliente solo cancela: got %v, want 403", err)
 	}
 }

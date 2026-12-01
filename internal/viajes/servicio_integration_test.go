@@ -22,7 +22,7 @@ func ptr[T any](v T) *T { return &v }
 // (DEC-111) que amplió la firma con audiencia + tenant. Las transiciones de
 // cliente se llaman directo con sus argumentos (audiencia "Cliente" + tenant).
 func transicionarInterno(svc *viajes.Servicio, ctx context.Context, id operclient.Id, in operclient.TransicionEntrada, rol string) (*operclient.Viaje, error) {
-	return svc.Transicionar(ctx, id, in, rol, "Interno", "")
+	return svc.Transicionar(ctx, id, in, rol, "Interno", "", "sub-"+rol)
 }
 
 // prepara aplica las migraciones de viajes (idempotentes) y limpia los datos,

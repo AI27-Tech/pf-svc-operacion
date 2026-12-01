@@ -23,6 +23,8 @@ var rolesMonitoreo = []roles.Rol{roles.RolMonitorista, roles.RolSupervisor, role
 var facultades = map[string][]roles.Rol{
 	// DEC-060 #1: el jefe_operativo arma el roster y asigna.
 	"listarUnidades": {roles.RolJefeOperativo, roles.RolAdministrador},
+	// DEC-060 #1: asignar la escolta es del jefe_operativo; el administrador hereda.
+	"asignarRecursos": {roles.RolJefeOperativo, roles.RolAdministrador},
 	// DEC-142 #3: armar el roster en /roster es del jefe_operativo y del administrador.
 	"crearUnidad":     {roles.RolJefeOperativo, roles.RolAdministrador},
 	"obtenerUnidad":   {roles.RolJefeOperativo, roles.RolAdministrador},

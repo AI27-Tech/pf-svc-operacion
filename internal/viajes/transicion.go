@@ -33,8 +33,11 @@ const audienciaCliente = "Cliente"
 // audiencia y tenantID son la Audiencia de dominio y el tenant del actor
 // (claims.Audiencia, claims.TenantID). Habilitan la transición de cliente de
 // E9-T7 (DEC-111): un actor de audiencia Cliente solo puede cancelar
-// SU PROPIO viaje. Para audiencia Interno no cambian el comportamiento previo.
-func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in operclient.TransicionEntrada, rol, audiencia, tenantID string) (*operclient.Viaje, error) {
+// SU PROPIO viaje. Para audiencia Interno solo cambia la cancelación (DEC-156).
+//
+// actor es el sujeto del token (claims.Subject): se guarda en transicion_viaje
+// para que una cancelación de Operación nombre al interno y no al cliente.
+func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in operclient.TransicionEntrada, rol, audiencia, tenantID, actor string) (*operclient.Viaje, error) {
 	destino := estados.EstadoViaje(string(in.AEstado))
 
 	tx, err := s.tx.Begin(ctx)
@@ -87,6 +90,16 @@ func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in opercl
 		if in.Causa == nil || strings.TrimSpace(*in.Causa) == "" {
 			return nil, platformerrors.NewValidacion("operacion: cancelar el viaje exige un motivo")
 		}
+	} else if destino == estados.EstadoCanceladoPorCliente {
+		// DEC-156 #1 y #2: Operación cancela en nombre del cliente. Solo
+		// jefe_operativo y administrador (403 para el resto) y con motivo (400).
+		// La marca de penalización no se recalcula: sale de nacio_de_solicitud.
+		if !rolesQuePuedenCancelar[rol] {
+			return nil, platformerrors.NewProhibido("operacion: el rol %q no puede cancelar el viaje en nombre del cliente", rol)
+		}
+		if in.Causa == nil || strings.TrimSpace(*in.Causa) == "" {
+			return nil, platformerrors.NewValidacion("operacion: cancelar el viaje exige un motivo")
+		}
 	}
 
 	de := estados.EstadoViaje(estadoAct)
@@ -122,8 +135,8 @@ func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in opercl
 		return nil, fmt.Errorf("operacion: actualizar estado: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO viajes.transicion_viaje (viaje_id, de_estado, a_estado, causa) VALUES ($1,$2,$3,$4)`,
-		id, estadoAct, string(destino), in.Causa,
+		`INSERT INTO viajes.transicion_viaje (viaje_id, de_estado, a_estado, causa, actor_id) VALUES ($1,$2,$3,$4,$5)`,
+		id, estadoAct, string(destino), in.Causa, nullSiVacio(actor),
 	); err != nil {
 		return nil, fmt.Errorf("operacion: registrar transición: %w", err)
 	}
@@ -232,6 +245,21 @@ const (
 	motivoCierreNormal        = string(operclient.Normal)
 	motivoCierrePorIncidencia = string(operclient.PorIncidencia)
 )
+
+// rolesQuePuedenCancelar son los roles internos que cancelan un viaje en nombre
+// del cliente (DEC-156 #1). Supervisor y coordinador no, por ahora (pendiente
+// de DEC-156).
+var rolesQuePuedenCancelar = map[string]bool{
+	"jefe_operativo": true,
+	"administrador":  true,
+}
+
+func nullSiVacio(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
 
 // rolesQuePuedenCerrar son los roles internos facultados para cerrar un viaje
 // (DEC-060 #1): el jefe_operativo y, por su alcance global, el administrador.
