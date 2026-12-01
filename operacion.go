@@ -179,7 +179,7 @@ func New(p Pools, d Deps) (*Module, error) {
 	m := &Module{
 		pools:      p,
 		deps:       d,
-		viajes:     viajes.NewServicio(p.Viajes, pub),
+		viajes:     viajes.NewServicio(p.Viajes, pub).ConLiberador(asig),
 		asignacion: asig,
 		bitacora:   bitacora.NewServicio(p.Bitacora),
 		// Roster de unidades con su rol dueño op_roster; la guarda de reserva
@@ -653,13 +653,14 @@ func (m *Module) handleTransicionar(w http.ResponseWriter, r *http.Request) {
 	// El rol lo exige la guarda del cierre (DEC-020 #6 / DEC-060 #1). La audiencia y
 	// el tenant habilitan la transición de cliente de E9-T7 (DEC-111): un cliente
 	// solo cancela/rechaza su propio viaje (tenant = cliente, DEC-112).
-	var rol, audiencia, tenantID string
+	var rol, audiencia, tenantID, actor string
 	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
+		actor = claims.Subject
 		rol = claims.Rol
 		audiencia = string(claims.Audiencia)
 		tenantID = claims.TenantID
 	}
-	v, err := m.viajes.Transicionar(r.Context(), id, body, rol, audiencia, tenantID)
+	v, err := m.viajes.Transicionar(r.Context(), id, body, rol, audiencia, tenantID, actor)
 	if err != nil {
 		escribirError(w, err)
 		return
@@ -710,16 +711,24 @@ func (m *Module) handleAsignar(w http.ResponseWriter, r *http.Request) {
 		escribirError(w, platformerrors.NewValidacion("operacion: cuerpo de la petición inválido: %v", err))
 		return
 	}
-	var actor string
-	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
-		actor = claims.Subject
-	}
-	a, err := m.asignacion.Asignar(r.Context(), id, body, actor)
+	a, err := m.asignar(r.Context(), id, body)
 	if err != nil {
 		escribirError(w, err)
 		return
 	}
 	escribirJSON(w, http.StatusOK, a)
+}
+
+// asignar aplica la facultad de asignarRecursos (DEC-060 #1) y delega en
+// asignacion. Es la única copia de la regla para HTTP y en proceso (I3). El
+// alcance del viaje ya lo corrió quien llama (enAlcance / exigirAlcance), así que
+// un viaje ajeno al monitorista da 404 antes que el 403 de rol, igual que
+// completarFechaHora. Sin claims es 401: el actor queda en la auditoría.
+func (m *Module) asignar(ctx context.Context, id operclient.Id, body operclient.AsignacionEntrada) (*operclient.Asignacion, error) {
+	if err := exigirFacultad(ctx, "asignarRecursos"); err != nil {
+		return nil, err
+	}
+	return m.asignacion.Asignar(ctx, id, body, auth.ClaimsFromContext(ctx).Subject)
 }
 
 // handleReasignar atiende PATCH /api/v1/viajes/{id}/asignacion: lee la escolta
@@ -736,11 +745,13 @@ func (m *Module) handleReasignar(w http.ResponseWriter, r *http.Request) {
 		escribirError(w, platformerrors.NewValidacion("operacion: cuerpo de la petición inválido: %v", err))
 		return
 	}
-	var actor string
-	if claims := auth.ClaimsFromContext(r.Context()); claims != nil {
-		actor = claims.Subject
+	// DEC-157 #1: reasignar tiene la misma facultad que asignar (el alcance ya
+	// lo corrió enAlcance, así que un viaje ajeno da 404 antes que el 403).
+	if err := exigirFacultad(r.Context(), "asignarRecursos"); err != nil {
+		escribirError(w, err)
+		return
 	}
-	a, err := m.asignacion.Reasignar(r.Context(), id, body, actor)
+	a, err := m.asignacion.Reasignar(r.Context(), id, body, auth.ClaimsFromContext(r.Context()).Subject)
 	if err != nil {
 		escribirError(w, err)
 		return
@@ -1342,7 +1353,7 @@ func (c *consultas) TransicionarViaje(ctx context.Context, id operclient.Id, bod
 	if claims == nil {
 		return nil, platformerrors.NewNoAutorizado("operacion: transicionarViaje sin claims en el contexto")
 	}
-	return c.m.viajes.Transicionar(ctx, id, body, claims.Rol, string(claims.Audiencia), claims.TenantID)
+	return c.m.viajes.Transicionar(ctx, id, body, claims.Rol, string(claims.Audiencia), claims.TenantID, claims.Subject)
 }
 
 // ObtenerAsignacion comparte la guarda y el caso de uso con
@@ -1396,17 +1407,12 @@ func (c *consultas) FijarEta(ctx context.Context, id operclient.Id, body opercli
 	return c.m.fijarEta(ctx, id, body)
 }
 
-// AsignarRecursos delega en el mismo caso de uso que handleAsignar (I3). Sin
-// claims es error: el actor queda en la auditoría probatoria de la asignación.
+// AsignarRecursos comparte la facultad y el caso de uso con handleAsignar (I3).
 func (c *consultas) AsignarRecursos(ctx context.Context, id operclient.Id, body operclient.AsignacionEntrada) (*operclient.Asignacion, error) {
 	if err := c.m.exigirAlcance(ctx, id, alcance.Subrecurso); err != nil {
 		return nil, err
 	}
-	claims := auth.ClaimsFromContext(ctx)
-	if claims == nil {
-		return nil, platformerrors.NewNoAutorizado("operacion: asignarRecursos sin claims en el contexto")
-	}
-	return c.m.asignacion.Asignar(ctx, id, body, claims.Subject)
+	return c.m.asignar(ctx, id, body)
 }
 
 // RegistrarEntradaBitacora comparte la facultad y el caso de uso con handleRegistrarBitacora (I3).

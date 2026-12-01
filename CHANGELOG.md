@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 2026-11-30 15:00 — `operacion`: reasignar con la guarda de asignar y cancelar libera la reserva (DEC-157 #1 y #3)
+
+**Para quién:** quien mantiene `bff`, `core` y el panel interno. Sin ola de contrato ni GRANT nuevo: no hay evento nuevo (la cancelación sigue emitiendo `viaje.estado_cambiado`).
+
+**Cambios:**
+- **Reasignar (DEC-157 #1):** `PATCH /api/v1/viajes/{id}/asignacion` exige la misma facultad `asignarRecursos` que asignar: `jefe_operativo` y `administrador`; `monitorista`, `supervisor`, `coordinador` y el resto de los internos reciben `403`. El alcance va primero (`404` fuera de alcance). No existe fachada de reasignar en `ConsultasAPI`.
+- **Liberar la reserva al cancelar (DEC-157 #3):** cancelar un viaje `ASIGNADO` o `APTO_PARA_SALIDA` (cliente u Operación) corre la transición en una tx del rol `op_asignacion` (`asignacion.Servicio.ConLiberacion`), que ya escribe en `viajes` por la excepción de ADR 31/35. En esa misma tx marca `liberada_en`, borra las filas de `asignacion.reserva_recurso` y escribe `historia_asignacion` con `accion='liberar'` y el motivo. Todo o nada. Desde `APROBADO` no hay reserva y el camino no cambia; un viaje sin asignación vigente solo transiciona. Sin GRANT nuevo: `op_viajes` sigue sin tocar `asignacion` (ADR 39 no se invoca).
+- Pruebas contra Postgres: reasignar rol × alcance; cancelar libera la unidad (otro viaje la asigna justo después) por cliente y Operación desde las dos aristas; atomicidad con falla inyectada.
+
+**Archivos:** `operacion.go`, `internal/viajes/{servicio,transicion}.go`, `internal/asignacion/servicio.go`, `guardas_reasignar_liberar_integration_test.go`, `internal/asignacion/servicio_integration_test.go`, `CHANGELOG.md`.
+
+## 2026-11-30 12:00 — `operacion`: asignar solo del Jefe Operativo y Administrador; Operación cancela en nombre del cliente (DEC-060 #1, DEC-156)
+
+**Para quién:** quien mantiene `bff`, `core` y el panel interno. Sin ola de contrato: `viaje.estados.yaml` no se lee en tiempo de ejecución y no cambian los tipos. Mismas reglas por HTTP y en proceso.
+
+**Cambios:**
+- **Asignar (DEC-060 #1):** `asignarRecursos` (`POST /api/v1/viajes/{id}/asignacion` y `ConsultasAPI.AsignarRecursos`) pasa por una sola guarda, `Module.asignar`, con la facultad nueva `asignarRecursos` = `jefe_operativo` y `administrador`. `monitorista`, `supervisor`, `coordinador` y el cliente reciben `403`; `ejecutivo`, `reaccion` y `cotizacion` ya recibían `403` del alcance. Orden: alcance primero, rol después (como `completarFechaHora`): un monitorista con un viaje ajeno sigue recibiendo `404`, no `403`. Antes solo se exigía el alcance.
+- **Cancelar (DEC-156 #1 a #3):** `CANCELADO_POR_CLIENTE` desde `APROBADO`, `ASIGNADO` o `APTO_PARA_SALIDA` por un actor interno exige rol `jefe_operativo` o `administrador` (`403` para los demás) y motivo no vacío (`400`). Antes lo aceptaba cualquier interno con alcance y sin motivo. El camino del cliente no cambia. La marca `cancelacion_con_penalizacion` no se recalcula: sigue saliendo de `nacio_de_solicitud` (DEC-148 #14 y #27).
+- **Actor en la historia:** migración `viajes/0009` agrega `transicion_viaje.actor_id` (nullable, sin backfill). `Transicionar` recibe el sujeto del token y lo guarda en toda transición. Antes la historia no registraba a nadie, ni al cliente ni al interno.
+- Pruebas: rol × acción por HTTP y fachada para asignar y cancelar, con la penalización por origen y el actor. Las pruebas que cancelaban como interno sin motivo ahora llevan motivo.
+- **No incluido aquí:** reasignar y liberar la reserva se hacen en la entrada siguiente (DEC-157 #1 y #3).
+
+**Archivos:** `facultades.go`, `operacion.go`, `internal/viajes/transicion.go`, `migrations/viajes/0009_transicion_actor.sql`, `guardas_asignar_cancelar_integration_test.go`, `consultas_integration_test.go`, `internal/viajes/*_test.go`, `CHANGELOG.md`.
+
 ## 2026-11-25 13:06 — `viajes`: histórico de solo lectura para el Jefe Operativo (DEC-152 #6 y #9)
 
 **Para quién:** el Jefe Operativo y el equipo de monitoreo del panel interno. Las reglas son las mismas por HTTP y en proceso.

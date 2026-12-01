@@ -93,7 +93,8 @@ func TestConsultasTransicionarViaje(t *testing.T) {
 	// Legal: APROBADO -> CANCELADO_POR_CLIENTE; se prueba sobre otro viaje para
 	// dejar este en APROBADO para las ilegales.
 	otro := viajeAprobado(t, ctx, api)
-	out, err := api.TransicionarViaje(ctxJefe, otro, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE})
+	motivo := "el cliente ya no necesita el servicio"
+	out, err := api.TransicionarViaje(ctxJefe, otro, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivo})
 	if err != nil {
 		t.Fatalf("APROBADO->CANCELADO_POR_CLIENTE: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestConsultasTransicionarViaje(t *testing.T) {
 	}
 
 	// Sin claims: no autorizado, y el viaje no se mueve.
-	_, err = api.TransicionarViaje(ctx, id, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE})
+	_, err = api.TransicionarViaje(ctx, id, operclient.TransicionEntrada{AEstado: operclient.CANCELADOPORCLIENTE, Causa: &motivo})
 	if got := platformerrors.AsCategory(err); got != platformerrors.CategoryNoAutorizado {
 		t.Errorf("sin claims: got categoría %v (err %v), want NoAutorizado", got, err)
 	}

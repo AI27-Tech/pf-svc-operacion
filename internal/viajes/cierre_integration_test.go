@@ -178,7 +178,7 @@ func TestCierreAnticipadoPorClienteRechazado(t *testing.T) {
 
 	if _, err := svc.Transicionar(ctx, v.Id,
 		operclient.TransicionEntrada{AEstado: operclient.CERRADO, MotivoCierre: ptrMotivo(operclient.PorIncidencia)},
-		"cliente", "Cliente", v.ClienteId.String()); err == nil {
+		"cliente", "Cliente", v.ClienteId.String(), "sub-cliente"); err == nil {
 		t.Error("cierre anticipado por un cliente debió rechazarse")
 	}
 	if n := contarEventos(t, ctx, "viaje.cerrado", v.Id.String()); n != 0 {
