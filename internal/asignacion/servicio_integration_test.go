@@ -2,6 +2,8 @@ package asignacion_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,9 @@ import (
 	"github.com/AI27-Tech/pf-svc-operacion/internal/dbtest"
 	"github.com/AI27-Tech/pf-svc-operacion/migrations"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // prepara aplica TODAS las migraciones de operacion en dos fases (todos los 0001
@@ -526,5 +531,68 @@ func TestAsignarSoloUnidadesActivasDelRoster(t *testing.T) {
 	dbtest.Exec(t, ctx, admin, "DELETE FROM roster.unidad WHERE id='"+u.String()+"'")
 	if _, err := svc.Escolta(ctx, asignado); err == nil {
 		t.Error("escolta con una unidad reservada fuera del roster: sin error; quiere error")
+	}
+}
+
+// tallaTx hace fallar el DELETE de reservas: simula una liberación que revienta
+// a medias para probar que la cancelación y la liberación son atómicas.
+type tallaTx struct{ pgx.Tx }
+
+func (t tallaTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(sql, "DELETE FROM asignacion.reserva_recurso") {
+		return pgconn.CommandTag{}, errors.New("falla inyectada")
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+type tallaPool struct{ p *pgxpool.Pool }
+
+func (b tallaPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := b.p.Begin(ctx)
+	return tallaTx{tx}, err
+}
+
+// TestConLiberacionEsAtomica: DEC-157 #3. Si la liberación falla, el cambio de
+// estado de fn no queda; si fn falla, la asignación sigue vigente.
+func TestConLiberacionEsAtomica(t *testing.T) {
+	ctx := context.Background()
+	svc := prepara(t, ctx)
+	viajeID := sembrarViaje(t, ctx, "APROBADO", true)
+	if _, err := svc.Asignar(ctx, viajeID, operclient.AsignacionEntrada{UnidadesIds: []operclient.Id{unidad(t, ctx)}}, "a"); err != nil {
+		t.Fatalf("Asignar: %v", err)
+	}
+	cancela := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE viajes.viaje SET estado='CANCELADO_POR_CLIENTE' WHERE id=$1`, viajeID)
+		return err
+	}
+	vigentes := func() int {
+		return contar(t, ctx, `SELECT count(*) FROM asignacion.asignacion_viaje WHERE viaje_id=$1 AND liberada_en IS NULL`, viajeID)
+	}
+
+	pool, cerrar := dbtest.PoolAs(t, ctx, "op_asignacion", "viajes")
+	defer cerrar()
+	malo := asignacion.NewServicio(tallaPool{pool}, outbox.NewPublisher())
+	if err := malo.ConLiberacion(ctx, viajeID, "m", cancela); err == nil {
+		t.Fatal("la liberación inyectada debía fallar")
+	}
+	if e := estadoDe(t, ctx, viajeID); e != "ASIGNADO" {
+		t.Errorf("tras liberación fallida el viaje quedó %s, quiere ASIGNADO", e)
+	}
+	if vigentes() != 1 || contar(t, ctx, `SELECT count(*) FROM asignacion.historia_asignacion WHERE accion='liberar'`) != 0 {
+		t.Error("la liberación fallida dejó rastro")
+	}
+
+	if err := svc.ConLiberacion(ctx, viajeID, "m", func(context.Context, pgx.Tx) error { return errors.New("fn falla") }); err == nil {
+		t.Fatal("fn fallida debía propagarse")
+	}
+	if vigentes() != 1 {
+		t.Error("fn fallida liberó la asignación")
+	}
+
+	if err := svc.ConLiberacion(ctx, viajeID, "m", cancela); err != nil {
+		t.Fatalf("ConLiberacion: %v", err)
+	}
+	if e := estadoDe(t, ctx, viajeID); e != "CANCELADO_POR_CLIENTE" || vigentes() != 0 {
+		t.Errorf("tras éxito: estado %s, vigentes %d", e, vigentes())
 	}
 }

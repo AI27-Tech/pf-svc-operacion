@@ -32,7 +32,19 @@ type Servicio struct {
 	tx  BeginTx
 	pub *outbox.Publisher
 	now func() time.Time
+	// liberador cancela con la reserva de la escolta (DEC-157 #3). nil: sin liberación.
+	liberador Liberador
 }
+
+// Liberador ejecuta fn en una tx del módulo asignacion (rol op_asignacion) y, en
+// esa misma tx, libera la asignación vigente del viaje y lo anota en su historia
+// con el motivo. Todo o nada: si fn o la liberación fallan, nada se confirma.
+type Liberador interface {
+	ConLiberacion(ctx context.Context, viajeID uuid.UUID, motivo string, fn func(context.Context, pgx.Tx) error) error
+}
+
+// ConLiberador conecta la liberación de reservas antes de usar el servicio.
+func (s *Servicio) ConLiberador(l Liberador) *Servicio { s.liberador = l; return s }
 
 // NewServicio recibe la frontera transaccional (el pool del rol op_viajes) y el
 // publicador de outbox. No lee entorno.
