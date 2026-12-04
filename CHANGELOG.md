@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 2026-12-04 16:40 — `roster`: publica `unidad.cambiada` y la republica al arrancar (E2-T12 PR 3, DEC-163 #16)
+
+**Para quién:** `pf-svc-core` (acción obligatoria al subir este pin, abajo), `pf-svc-procesamiento` (consumidor) y quien opera la base.
+
+**Cambios:**
+- **Pin del contrato** a `v0.1.0-tracer.53`. `go build ./...` y `go vet ./...` pasan sin renombres de constantes de enum (git-workflow §8). `go mod tidy` pasa `oapi-codegen/runtime` de indirecto a directo.
+- **`unidad.cambiada`** (agregado `unidad_id`; `unidad_id`, `vehiculo_id`, `activa`, `cambiada_en`; sensibilidad amplia) en la MISMA transacción que el cambio, en dos puntos de escritura: `roster.Crear` y `roster.Modificar` cuando cambia `vehiculo_id` o `activa` (desactivar y reactivar incluidos). Un cambio solo de custodios o de `cliente_id` no publica ni mueve `cambiada_en`; repetir el mismo vehículo o el mismo `activa` tampoco. Son los únicos caminos que escriben esos campos: operacion no propaga la baja de un vehículo del catálogo al roster (su consumidor de `catalogo.actualizado` solo invalida caché). El cuerpo es el `UnidadCambiada` generado serializado con `protojson` (`activa: false` va explícito).
+- **`cambiada_en` estrictamente creciente por unidad**: reloj truncado a µs; si no supera al último guardado de esa unidad, ese último + 1 µs. El último se lee con la fila bloqueada `FOR UPDATE`, así que dos cambios concurrentes de la misma unidad no empatan.
+- **Migración `roster/0005_unidad_cambiada.sql`** (aditiva e idempotente): columna `roster.unidad.cambiada_en` (NULL en unidades anteriores) y `roster.outbox` con sus grants (`SELECT, INSERT, UPDATE` y la secuencia, sin `DELETE`). Los grants van en 0005 y no en 0002 porque 0002 hace `REVOKE ALL` y 0005 corre después en la misma transacción de `migrate.Aplicar`. Sin GRANT cruzado nuevo: el outbox del roster es del esquema `roster`, como `solicitudes.outbox`.
+- **Republicación al arrancar**: worker `republicacion:unidad.cambiada` (con `Deps.BusPublisher`, junto al relay `outbox-relay:roster`). Por unidad, en su transacción y con la fila bloqueada, vuelve a publicar el estado vigente con su `cambiada_en` guardado. Una unidad sin `cambiada_en` recibe el instante de esa primera corrida (única excepción a «nunca now()») y queda guardado. Repetirla no mueve datos del roster; agrega una fila de outbox por unidad, que el consumidor descarta por (`unidad_id`, `cambiada_en`). Si falla, reintenta cada 30 s y `Ready` falla hasta lograrla.
+- **Requisito de despliegue:** el rol `op_roster` necesita `search_path=roster` (publicador y relay usan `outbox` sin calificar). En `pf-svc-core`, `cmd/migrate` debe agregar `{"op_roster", "roster"}` a `searchPathPorRol` ANTES de subir este pin; sin eso `crearUnidad` y `modificarUnidad` fallan al publicar.
+- Pruebas contra Postgres: crear, cambiar vehículo, desactivar y reactivar publican; custodios y cliente no; `cambiada_en` crece aun con reloj fijo o atrasado; republicación idempotente y con `cambiada_en` original; fallo del outbox revierte el cambio; relay y republicación hasta el bus; `migrate.Aplicar` dos veces conserva grants y datos.
+
+**Archivos modificados:** `go.mod`, `go.sum`, `operacion.go`, `internal/roster/{servicio,armado,cambiada}.go`, `internal/roster/cambiada_integration_test.go`, `migrations/roster/0005_unidad_cambiada.sql`, `migrations/roster_cambiada_integration_test.go`, `relay_roster_integration_test.go`, `consultas_integration_test.go`, `CHANGELOG.md`.
+
 ## 2026-11-30 15:00 — `operacion`: reasignar con la guarda de asignar y cancelar libera la reserva (DEC-157 #1 y #3)
 
 **Para quién:** quien mantiene `bff`, `core` y el panel interno. Sin ola de contrato ni GRANT nuevo: no hay evento nuevo (la cancelación sigue emitiendo `viaje.estado_cambiado`).
