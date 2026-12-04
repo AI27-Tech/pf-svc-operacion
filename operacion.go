@@ -59,7 +59,7 @@ type Pools struct {
 	Asignacion *pgxpool.Pool // rol op_asignacion (excepción de GRANT cruzado, ADR 31/35)
 	Bitacora   *pgxpool.Pool // rol op_bitacora
 	Auditoria  *pgxpool.Pool // rol op_auditoria
-	Roster     *pgxpool.Pool // rol op_roster (roster de unidades, ADR 33)
+	Roster     *pgxpool.Pool // rol op_roster (roster de unidades, ADR 33), con search_path=roster para su outbox (unidad.cambiada)
 	// Solicitudes es el pool del rol op_solicitudes (módulo `solicitudes`, ADR 38 y
 	// 39), con search_path=solicitudes para que el publicador resuelva su outbox.
 	// Opcional: sin él no se monta ninguna ruta de solicitudes.
@@ -91,8 +91,9 @@ type Deps struct {
 	// o el stub de desarrollo).
 	Verificador auth.Authenticator
 	// BusPublisher es el publicador del bus que usa el Relay de outbox para
-	// drenar los eventos viaje.* del esquema `viajes` (ADR 35) y los solicitud.* del
-	// esquema `solicitudes` (outbox propio, ADR 35 solo unifica viaje.*).
+	// drenar los eventos viaje.* del esquema `viajes` (ADR 35), los solicitud.* del
+	// esquema `solicitudes` y los unidad.* de `roster` (outbox propio cada uno, ADR 35
+	// solo unifica viaje.*).
 	// Agnóstico al transporte (bus/memory en desarrollo; broker en
 	// espera de ADR 32). Si es nil, Workers() no arranca el relay: el módulo
 	// escribe eventos a la tabla pero no los publica (arranque standalone sin bus).
@@ -129,6 +130,11 @@ type Module struct {
 	// solicitudes son los casos de uso de la solicitud (E10). nil sin
 	// Pools.Solicitudes.
 	solicitudes *solicitudes.Servicio
+	// relayRoster drena roster.outbox (unidad.cambiada) y republicacionRoster
+	// republica el estado inicial de las unidades al arrancar. nil sin pool de
+	// roster o sin Deps.BusPublisher.
+	relayRoster         worker.Worker
+	republicacionRoster worker.Worker
 	// relaySolicitudes drena solicitudes.outbox (solicitud.*). nil sin pool o sin
 	// Deps.BusPublisher.
 	relaySolicitudes worker.Worker
@@ -184,7 +190,7 @@ func New(p Pools, d Deps) (*Module, error) {
 		bitacora:   bitacora.NewServicio(p.Bitacora),
 		// Roster de unidades con su rol dueño op_roster; la guarda de reserva
 		// vigente la presta asignacion con op_asignacion (DEC-142 #5, I1).
-		roster: roster.NewServicio(p.Roster, d.Atomos, asig),
+		roster: roster.NewServicio(p.Roster, d.Atomos, asig, pub),
 		// Evidencia del viaje (E6-T4): metadata con op_bitacora, rastro con
 		// op_auditoria (dos pools, un rol cada uno, I1). El almacén de objetos es
 		// un stub hasta ADR 32 (MinIO): firma URL de marcador, los bytes no pasan
@@ -208,6 +214,14 @@ func New(p Pools, d Deps) (*Module, error) {
 	// Corre con search_path=viajes, igual que el Publisher que ya lo escribe.
 	if d.BusPublisher != nil {
 		m.relay = outbox.NewRelay("outbox-relay:viajes", p.Viajes, d.BusPublisher, outbox.RelayOpciones{})
+	}
+	// Roster: su propio outbox (roster.outbox, unidad.cambiada, E2-T12) y su propio
+	// relay con el pool de op_roster, que debe traer search_path=roster. Al arrancar
+	// republica el estado vigente de cada unidad (estado inicial de procesamiento);
+	// sin bus no hay quien drene, así que ni relay ni republicación.
+	if d.BusPublisher != nil && p.Roster != nil {
+		m.relayRoster = outbox.NewRelay("outbox-relay:roster", p.Roster, d.BusPublisher, outbox.RelayOpciones{})
+		m.republicacionRoster = roster.NuevoWorkerRepublicacion(m.roster, 0)
 	}
 	// Módulo solicitudes: su propio outbox y su propio relay, con su pool (rol
 	// op_solicitudes); ningún worker cruza esquemas (operacion.md (g)).
@@ -1101,7 +1115,9 @@ func escribirError(w http.ResponseWriter, err error) {
 // desde snapshot, ADR 26), así que no hay tabla inbox_evento.
 //
 // Hoy arranca el relay de viajes.outbox cuando la raíz inyectó el BusPublisher
-// (bus/memory en desarrollo; broker real en espera de ADR 32), más el consumidor
+// (bus/memory en desarrollo; broker real en espera de ADR 32), con el mismo
+// BusPublisher el relay de roster.outbox y el worker que republica al arrancar el
+// estado de cada unidad como unidad.cambiada (E2-T12, DEC-163 #16), más el consumidor
 // durable de catalogo.actualizado cuando la raíz inyectó el Subscriber (E5-T5):
 // invalida la caché en proceso de aptitud. El consumidor durable de
 // sesion.revocada sigue por el canal de difusión (Broadcaster), no por el
@@ -1115,6 +1131,9 @@ func (m *Module) Workers() []worker.Worker {
 	var ws []worker.Worker
 	if m.relay != nil {
 		ws = append(ws, m.relay)
+	}
+	if m.relayRoster != nil {
+		ws = append(ws, m.relayRoster, m.republicacionRoster)
 	}
 	if m.relaySolicitudes != nil {
 		ws = append(ws, m.relaySolicitudes)
