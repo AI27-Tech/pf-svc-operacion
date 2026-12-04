@@ -35,8 +35,8 @@ CREATE INDEX IF NOT EXISTS outbox_pendientes_idx
   ON roster.outbox (creado_en) WHERE publicado = false;
 
 -- Grants aquí y no en 0002: 0002 hace REVOKE ALL sobre las tablas que existen al
--- aplicarlo y las migraciones corren juntas en una transacción, así que lo
--- nuevo se otorga en un archivo posterior a ese REVOKE. Append-only: sin DELETE.
+-- aplicarlo, así que lo nuevo se otorga en un archivo posterior a ese REVOKE
+-- (con platform-go v0.1.9 cada archivo es su propio Exec; ver CHANGELOG). Append-only: sin DELETE.
 -- roster.unidad.cambiada_en queda cubierto por el grant de tabla de 0002.
 GRANT SELECT, INSERT, UPDATE ON roster.outbox TO op_roster;
 GRANT USAGE ON SEQUENCE roster.outbox_id_seq TO op_roster;

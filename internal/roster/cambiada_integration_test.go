@@ -352,8 +352,12 @@ func TestWorkerRepublicaAlArrancarYEsperaACtx(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err := w.Ready(ctx); err != nil {
-		t.Errorf("Ready tras republicar: %v", err)
+	// Ready pasa después de que Republicar vuelve, un instante tras el último evento.
+	for w.Ready(ctx) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("Ready no pasó tras republicar: %v", w.Ready(ctx))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	select {
 	case err := <-hecho:

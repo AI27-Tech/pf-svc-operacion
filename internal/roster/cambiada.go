@@ -24,6 +24,12 @@ const TipoUnidadCambiada = "unidad.cambiada"
 // de esa unidad, ese último + 1 µs. El contrato exige `cambiada_en`
 // ESTRICTAMENTE creciente por unidad_id: es la clave de idempotencia del
 // consumidor, así que dos estados de una unidad nunca pueden compartirla.
+//
+// Los escritores de una misma unidad (Crear, Modificar, Republicar) se
+// serializan por la fila FOR UPDATE; el relay publica por `creado_en`, así que
+// un `cambiada_en` mayor puede salir antes que uno menor: el contrato lo tolera
+// (el consumidor conserva la secuencia y es idempotente por unidad_id+cambiada_en).
+// shortcut: un reloj adelantado fija cambiada_en en el futuro y la monotonía lo arrastra; subir a un tope o a now() de la base si se observa
 func siguienteCambio(ahora time.Time, previo *time.Time) time.Time {
 	t := ahora.UTC().Truncate(time.Microsecond)
 	if previo != nil && !t.After(*previo) {
@@ -68,36 +74,50 @@ func (s *Servicio) publicarCambio(ctx context.Context, tx pgx.Tx, id uuid.UUID, 
 // mayor. Repetirla no cambia ningún dato del roster; solo agrega filas al outbox,
 // que el consumidor descarta por (unidad_id, cambiada_en).
 //
-// Una falla en una unidad no frena a las demás; se devuelve el primer error y la
-// siguiente corrida reintenta todo.
+// Una falla en una unidad no frena a las demás; se devuelve el primer error.
+// El worker reintenta solo las que fallaron (republicar).
 func (s *Servicio) Republicar(ctx context.Context) (int, error) {
-	lectura, err := s.tx.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("operacion: abrir lectura para republicar unidades: %w", err)
-	}
-	rows, err := lectura.Query(ctx, `SELECT id FROM roster.unidad ORDER BY id`)
-	if err != nil {
-		_ = lectura.Rollback(ctx)
-		return 0, fmt.Errorf("operacion: listar unidades para republicar: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	_ = lectura.Rollback(ctx) // solo lectura
-	if err != nil {
-		return 0, fmt.Errorf("operacion: leer unidades para republicar: %w", err)
+	n, _, err := s.republicar(ctx, nil)
+	return n, err
+}
+
+// republicar republica `ids`, o todas las unidades si ids es nil. Devuelve cuántas
+// salieron, cuáles fallaron y el primer error. Si falla el listado, no hay
+// fallidas que nombrar (nil) y el siguiente intento vuelve a listar todo.
+func (s *Servicio) republicar(ctx context.Context, ids []uuid.UUID) (int, []uuid.UUID, error) {
+	if ids == nil {
+		lectura, err := s.tx.Begin(ctx)
+		if err != nil {
+			return 0, nil, fmt.Errorf("operacion: abrir lectura para republicar unidades: %w", err)
+		}
+		rows, err := lectura.Query(ctx, `SELECT id FROM roster.unidad ORDER BY id`)
+		if err != nil {
+			_ = lectura.Rollback(ctx)
+			return 0, nil, fmt.Errorf("operacion: listar unidades para republicar: %w", err)
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		_ = lectura.Rollback(ctx) // solo lectura
+		if err != nil {
+			return 0, nil, fmt.Errorf("operacion: leer unidades para republicar: %w", err)
+		}
 	}
 
-	var primero error
-	n := 0
+	var (
+		primero  error
+		fallidas []uuid.UUID
+		n        int
+	)
 	for _, id := range ids {
 		if err := s.republicarUna(ctx, id); err != nil {
 			if primero == nil {
 				primero = fmt.Errorf("operacion: republicar unidad %s: %w", id, err)
 			}
+			fallidas = append(fallidas, id)
 			continue
 		}
 		n++
 	}
-	return n, primero
+	return n, fallidas, primero
 }
 
 func (s *Servicio) republicarUna(ctx context.Context, id uuid.UUID) error {
@@ -145,20 +165,23 @@ type WorkerRepublicacion struct {
 	intervalo time.Duration
 
 	mu  sync.Mutex
-	err error // resultado del último intento
+	err error // resultado del último intento; arranca "pendiente" hasta el primero
 }
+
+var errRepublicacionPendiente = errors.New("operacion: republicación de unidades pendiente")
 
 // NuevoWorkerRepublicacion crea el worker. intervalo <= 0 usa intervaloReintento.
 func NuevoWorkerRepublicacion(s *Servicio, intervalo time.Duration) *WorkerRepublicacion {
 	if intervalo <= 0 {
 		intervalo = intervaloReintento
 	}
-	return &WorkerRepublicacion{s: s, intervalo: intervalo}
+	return &WorkerRepublicacion{s: s, intervalo: intervalo, err: errRepublicacionPendiente}
 }
 
 func (w *WorkerRepublicacion) Name() string { return "republicacion:unidad.cambiada" }
 
-// Ready falla mientras el último intento haya fallado; se recupera con el siguiente.
+// Ready falla hasta que la primera republicación termina bien, y de nuevo si un
+// reintento falla; se recupera con el siguiente intento.
 func (w *WorkerRepublicacion) Ready(context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -167,8 +190,10 @@ func (w *WorkerRepublicacion) Ready(context.Context) error {
 
 // Run republica al arrancar, reintenta si falla y bloquea hasta que ctx se cancele.
 func (w *WorkerRepublicacion) Run(ctx context.Context) error {
+	var ids []uuid.UUID // nil = todas; tras un fallo parcial, solo las fallidas
 	for {
-		_, err := w.s.Republicar(ctx)
+		_, fallidas, err := w.s.republicar(ctx, ids)
+		ids = fallidas
 		if ctx.Err() != nil {
 			return nil
 		}

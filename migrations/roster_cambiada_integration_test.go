@@ -11,9 +11,10 @@ import (
 	"github.com/AI27-Tech/pf-svc-operacion/migrations"
 )
 
-// TestRosterOutboxSobreviveAReaplicar aplica el módulo con migrate.Aplicar (una
-// transacción: el 0002 de roster hace REVOKE ALL y el 0005 re-otorga) dos veces
-// y comprueba que los grants de roster.outbox y roster.unidad.cambiada_en no se
+// TestRosterOutboxSobreviveAReaplicar aplica el módulo con migrate.Aplicar (el 0002
+// de roster hace REVOKE ALL y el 0005 re-otorga; con platform-go v0.1.9 cada
+// archivo es su propio Exec, así que entre uno y otro hay una ventana sin grants
+// que solo importa con tráfico vivo) dos veces y comprueba que los grants de roster.outbox y roster.unidad.cambiada_en no se
 // pierden, que los datos sobreviven y que op_roster no puede borrar del outbox.
 func TestRosterOutboxSobreviveAReaplicar(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
