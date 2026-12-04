@@ -11,7 +11,9 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/url"
 	"os"
+	"strings"
 
 	catalogos "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/catalogos"
 	"github.com/AI27-Tech/pf-pkg-platform-go/config"
@@ -39,6 +41,27 @@ func main() {
 		slog.Error("operacion terminó con error", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// conSearchPath agrega search_path=esquema a la cadena de conexión (URL o
+// palabras clave), que pgx manda como parámetro de sesión. Mismo efecto que el
+// ALTER ROLE ... SET search_path de core. Una cadena vacía se devuelve igual para
+// que pgxpool.New la rechace con su error de siempre.
+func conSearchPath(dsn, esquema string) string {
+	if dsn == "" {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return dsn // pgxpool.New reportará la cadena inválida
+		}
+		q := u.Query()
+		q.Set("search_path", esquema)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return dsn + " search_path=" + esquema
 }
 
 func run() error {
@@ -83,7 +106,8 @@ func run() error {
 		return err
 	}
 	defer auditoria.Close()
-	roster, err := pgxpool.New(ctx, "op_roster", os.Getenv(envDBRoster))
+	// op_roster publica y retransmite por `outbox` sin calificar: search_path=roster.
+	roster, err := pgxpool.New(ctx, "op_roster", conSearchPath(os.Getenv(envDBRoster), "roster"))
 	if err != nil {
 		return err
 	}

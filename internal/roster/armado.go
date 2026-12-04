@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	catalogos "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/catalogos"
 	operclient "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/operacion"
@@ -77,11 +78,15 @@ func (s *Servicio) Crear(ctx context.Context, in operclient.UnidadEntrada) (*ope
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	id := uuid.New()
+	cambiada := siguienteCambio(s.now(), nil)
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO roster.unidad (id, tipo, vehiculo_id, activa, cliente_id) VALUES ($1, $2, $3, $4, $5)`,
-		id, string(tipo), in.VehiculoId.String(), activa, in.ClienteId,
+		`INSERT INTO roster.unidad (id, tipo, vehiculo_id, activa, cliente_id, cambiada_en) VALUES ($1, $2, $3, $4, $5, $6)`,
+		id, string(tipo), in.VehiculoId.String(), activa, in.ClienteId, cambiada,
 	); err != nil {
 		return nil, traducir(err, "crear unidad")
+	}
+	if err := s.publicarCambio(ctx, tx, id, in.VehiculoId.String(), activa, cambiada, cambiada); err != nil {
+		return nil, err
 	}
 	if err := insertarCustodios(ctx, tx, id, activa, in.CustodiosIds); err != nil {
 		return nil, err
@@ -137,14 +142,17 @@ func (s *Servicio) Modificar(ctx context.Context, id uuid.UUID, in operclient.Un
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		var (
-			tipo   operclient.UnidadTipo
-			activa bool
-			n      int
+			tipo     operclient.UnidadTipo
+			activa   bool
+			vehiculo string
+			previo   *time.Time
+			n        int
 		)
 		err = tx.QueryRow(ctx,
-			`SELECT u.tipo, u.activa, (SELECT count(*) FROM roster.unidad_custodio c WHERE c.unidad_id = u.id)
+			`SELECT u.tipo, u.activa, u.vehiculo_id, u.cambiada_en,
+			        (SELECT count(*) FROM roster.unidad_custodio c WHERE c.unidad_id = u.id)
 			   FROM roster.unidad u WHERE u.id = $1 FOR UPDATE`, id,
-		).Scan(&tipo, &activa, &n)
+		).Scan(&tipo, &activa, &vehiculo, &previo, &n)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return platformerrors.NewNoEncontrado("operacion: unidad %s no encontrada", id)
 		}
@@ -172,13 +180,21 @@ func (s *Servicio) Modificar(ctx context.Context, id uuid.UUID, in operclient.Un
 				return err
 			}
 		}
-		var vehiculo *string
+		activaAntes, vehiculoAntes := activa, vehiculo
+		var vehiculoNuevo *string
 		if in.VehiculoId != nil {
 			v := in.VehiculoId.String()
-			vehiculo = &v
+			vehiculoNuevo, vehiculo = &v, v
 		}
 		if in.Activa != nil {
 			activa = *in.Activa
+		}
+		// Solo un cambio de vehículo o de `activa` mueve `cambiada_en` y publica;
+		// custodios y cliente no (contrato de unidad.cambiada).
+		var cambiada *time.Time
+		if vehiculo != vehiculoAntes || activa != activaAntes {
+			c := siguienteCambio(s.now(), previo)
+			cambiada = &c
 		}
 		// $5 fija si se toca el cliente; $6 es el valor (NULL para quitarlo).
 		var cliente *uuid.UUID
@@ -188,11 +204,17 @@ func (s *Servicio) Modificar(ctx context.Context, id uuid.UUID, in operclient.Un
 		if _, err := tx.Exec(ctx,
 			`UPDATE roster.unidad
 			    SET tipo = $2, vehiculo_id = COALESCE($3, vehiculo_id), activa = $4,
-			        cliente_id = CASE WHEN $5 THEN $6 ELSE cliente_id END
+			        cliente_id = CASE WHEN $5 THEN $6 ELSE cliente_id END,
+			        cambiada_en = COALESCE($7, cambiada_en)
 			  WHERE id = $1`,
-			id, string(tipo), vehiculo, activa, in.ClienteId != nil, cliente,
+			id, string(tipo), vehiculoNuevo, activa, in.ClienteId != nil, cliente, cambiada,
 		); err != nil {
 			return traducir(err, "modificar unidad")
+		}
+		if cambiada != nil {
+			if err := s.publicarCambio(ctx, tx, id, vehiculo, activa, *cambiada, *cambiada); err != nil {
+				return err
+			}
 		}
 		if out, err = leer(ctx, tx, id); err != nil {
 			return err

@@ -6,16 +6,20 @@
 // modificarUnidad, E8-T21, DEC-142). La exclusividad de vehículo y custodio
 // entre unidades activas la garantiza la base (roster/0003_exclusividad.sql);
 // la guarda de reserva vigente la presta asignacion (puerto Reservas).
+// Crear y los cambios de vehículo o `activa` publican `unidad.cambiada` por
+// roster.outbox (cambiada.go, E2-T12, DEC-163 #16).
 package roster
 
 import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"time"
 
 	catalogos "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/catalogos"
 	operclient "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/operacion"
 	platformerrors "github.com/AI27-Tech/pf-pkg-platform-go/errors"
+	"github.com/AI27-Tech/pf-pkg-platform-go/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -48,13 +52,22 @@ type Servicio struct {
 	tx       BeginTx
 	atomos   Atomos
 	reservas Reservas
+	pub      *outbox.Publisher
+	now      func() time.Time
 }
 
-// NewServicio recibe el pool del rol op_roster, la lectura de átomos de
-// catalogos (nil si la raíz no la cableó: el armado responde 503) y la guarda
-// de reservas de asignacion.
-func NewServicio(tx BeginTx, atomos Atomos, reservas Reservas) *Servicio {
-	return &Servicio{tx: tx, atomos: atomos, reservas: reservas}
+// NewServicio recibe el pool del rol op_roster (con search_path=roster, donde
+// vive su outbox), la lectura de átomos de catalogos (nil si la raíz no la
+// cableó: el armado responde 503), la guarda de reservas de asignacion y el
+// publicador de outbox de `unidad.cambiada`.
+func NewServicio(tx BeginTx, atomos Atomos, reservas Reservas, pub *outbox.Publisher) *Servicio {
+	return &Servicio{tx: tx, atomos: atomos, reservas: reservas, pub: pub, now: time.Now}
+}
+
+// ConReloj cambia el reloj con que se fecha `cambiada_en`; para pruebas.
+func (s *Servicio) ConReloj(now func() time.Time) *Servicio {
+	s.now = now
+	return s
 }
 
 // paginaMax es el tamaño de página de Listar.
