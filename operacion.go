@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	operclient "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/operacion"
@@ -169,6 +170,10 @@ type Module struct {
 	// proyecta cada nota de emergencia al histórico/bitácora del viaje (E7,
 	// tracer.17, DEC-100). nil sin Subscriber.
 	consumidorEmergencia worker.Worker
+	// consumidorSinSenal es el worker durable de sin_senal.detectado y
+	// sin_senal.recuperado que abre y cierra la condición SIN_SENAL (E2-T14,
+	// DEC-166). nil sin Subscriber.
+	consumidorSinSenal worker.Worker
 }
 
 // umbralFrescura es la ventana tras la cual el canal de revocación se considera
@@ -323,6 +328,22 @@ func New(p Pools, d Deps) (*Module, error) {
 			return nil, err
 		}
 		m.consumidorEmergencia = w
+	}
+	// Consumidor durable de sin_senal.* (E2-T14, DEC-166): abre y cierra la
+	// condición SIN_SENAL del viaje en viajes.condicion_viaje, con op_viajes. Sensibilidad
+	// amplia (identificadores e instantes). Idempotente por las reglas del servicio.
+	if d.Subscriber != nil {
+		cons := consumidores.NuevoConsumidorSinSenal(m.viajes, nil)
+		w, err := d.Subscriber.Subscribe(
+			"operacion-sin-senal",
+			bus.SensibilidadAmplia,
+			[]string{consumidores.TipoSinSenalDetectado, consumidores.TipoSinSenalRecuperado},
+			cons.Procesar,
+		)
+		if err != nil {
+			return nil, err
+		}
+		m.consumidorSinSenal = w
 	}
 	return m, nil
 }
@@ -1153,6 +1174,9 @@ func (m *Module) Workers() []worker.Worker {
 	if m.consumidorAlcance != nil {
 		ws = append(ws, m.consumidorAlcance)
 	}
+	if m.consumidorSinSenal != nil {
+		ws = append(ws, m.consumidorSinSenal)
+	}
 	return ws
 }
 
@@ -1315,6 +1339,11 @@ func (c *consultas) ObtenerViaje(ctx context.Context, id operclient.Id) (*opercl
 	}
 	if tenant, ok := tenantDeCliente(ctx); ok && (det.Viaje.ClienteId == nil || det.Viaje.ClienteId.String() != tenant) {
 		return nil, platformerrors.NewNoEncontrado("operacion: viaje %s no encontrado", id)
+	} else if ok {
+		// DEC-166 #8: el cliente no ve SIN_SENAL. Se quita aquí y no solo en bff.
+		det.CondicionesActivas = slices.DeleteFunc(det.CondicionesActivas, func(c operclient.CondicionAbierta) bool {
+			return c.Tipo == operclient.SINSENAL
+		})
 	}
 	return det, nil
 }
