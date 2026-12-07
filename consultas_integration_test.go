@@ -886,3 +886,45 @@ func TestConsultasAislamientoCliente(t *testing.T) {
 		t.Errorf("cliente A lee el viaje de B: categoría %v (err %v), quiero NoEncontrado", got, err)
 	}
 }
+
+// TestObtenerViajeClienteNoVeSinSenal: la condición SIN_SENAL abierta aparece en
+// el detalle interno pero el cliente nunca la recibe (DEC-166 #8); su incidencia sí.
+func TestObtenerViajeClienteNoVeSinSenal(t *testing.T) {
+	ctx := context.Background()
+	m := moduloConViajes(t, ctx)
+	api := m.Consultas()
+
+	tenant := uuid.New()
+	fecha := time.Now().Add(24 * time.Hour).UTC()
+	v, err := api.CrearViaje(auth.ContextWithClaims(ctx, claimsJefe), operclient.CrearViajeEntrada{
+		ClienteId: &tenant, Origen: "Origen", Destinos: []operclient.Destino{{Nombre: "Destino"}}, FechaHoraServicio: &fecha,
+	})
+	if err != nil {
+		t.Fatalf("crear viaje: %v", err)
+	}
+	admin, cerrar := dbtest.AdminConn(t, ctx)
+	defer cerrar()
+	for _, tipo := range []string{"INCIDENCIA", "SIN_SENAL"} {
+		dbtest.Exec(t, ctx, admin, "INSERT INTO viajes.condicion_viaje (id, viaje_id, tipo) VALUES ('"+
+			uuid.NewString()+"','"+v.Id.String()+"','"+tipo+"')")
+	}
+
+	tipos := func(c context.Context) []operclient.CondicionViaje {
+		det, err := api.ObtenerViaje(c, v.Id)
+		if err != nil {
+			t.Fatalf("obtener viaje: %v", err)
+		}
+		out := []operclient.CondicionViaje{}
+		for _, c := range det.CondicionesActivas {
+			out = append(out, c.Tipo)
+		}
+		return out
+	}
+	if got := tipos(auth.ContextWithClaims(ctx, claimsJefe)); len(got) != 2 {
+		t.Errorf("interno ve %v, quiero INCIDENCIA y SIN_SENAL", got)
+	}
+	cli := auth.ContextWithClaims(ctx, &auth.Claims{Subject: "cli", Rol: "cliente", Audiencia: auth.AudienciaCliente, TenantID: tenant.String()})
+	if got := tipos(cli); len(got) != 1 || got[0] != operclient.INCIDENCIA {
+		t.Errorf("cliente ve %v, quiero solo INCIDENCIA", got)
+	}
+}
