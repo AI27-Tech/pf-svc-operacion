@@ -136,6 +136,15 @@ func (s *Servicio) Transicionar(ctx context.Context, id operclient.Id, in opercl
 		if _, err := tx.Exec(ctx, `UPDATE viajes.viaje SET estado = $1 WHERE id = $2`, string(destino), id); err != nil {
 			return fmt.Errorf("operacion: actualizar estado: %w", err)
 		}
+		// Regla 5 de SIN_SENAL (DEC-166): al cerrar, la condición abierta se cierra en
+		// esta misma tx. CANCELADO_POR_CLIENTE no la necesita: solo se llega desde
+		// estados previos al curso, donde nunca se abre (y esa tx es de op_asignacion,
+		// sin GRANT sobre condicion_viaje).
+		if destino == estados.EstadoCerrado {
+			if err := s.cerrarSinSenalPorTermino(ctx, tx, id, s.now()); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO viajes.transicion_viaje (viaje_id, de_estado, a_estado, causa, actor_id) VALUES ($1,$2,$3,$4,$5)`,
 			id, estadoAct, string(destino), in.Causa, nullSiVacio(actor),

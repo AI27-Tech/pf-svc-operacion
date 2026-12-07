@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 2026-12-07 17:30 — `operacion`: consume `sin_senal.detectado` y `sin_senal.recuperado` y abre y cierra la condición `SIN_SENAL` (E2-T14, DEC-166)
+
+**Para quién:** `pf-svc-core` (cablea el consumidor durable nuevo), `pf-svc-procesamiento` (productor de los eventos), `pf-svc-bff` y el panel interno (ven la condición en `condiciones_activas`), y quien opera la base.
+
+**Cambios:**
+- **Pin del contrato** de `v0.1.0-tracer.53` a `v0.1.0-tracer.55`. `go build ./...` y `go vet ./...` pasan sin renombres de constantes de enum (git-workflow §8); `go mod tidy` no mueve otro módulo AI27-Tech.
+- **Consumidor durable `operacion-sin-senal`** (`internal/consumidores/sinsenal.go`, sensibilidad amplia): decodifica `SinSenalDetectado` y `SinSenalRecuperado` (protojson). Un evento inválido (payload ilegible, `viaje_id` que no es UUID, instante ausente o fuera de rango) o descartado por las reglas se acusa con `slog.Warn` y sin escribir; solo un error de base se devuelve para reintentar. Los instantes se truncan a µs, la precisión de `timestamptz`.
+- **Condición `SIN_SENAL`** en `viajes.condicion_viaje`, como las incidencias (`internal/viajes/sinsenal.go`). Sin migración: la tabla ya admitía el tipo. Abrir y cerrar publican `viaje.condicion_abierta` y `viaje.condicion_cerrada` (con `tipo` `SIN_SENAL`) por el outbox de `viajes`, en la misma transacción. Nunca cambia `viaje.estado`.
+- **Las cinco reglas del contrato:** (1) `detectado` solo con el viaje en curso (`EN_EMBARQUE`, `EN_TRANSITO`, `EN_DESTINO`, `EN_DESCARGA`), sin fila abierta y con `detectado_en` posterior al mayor `cerrada_en`; (2) `recuperado` solo con fila abierta y `recuperado_en` >= `abierta_en`, si no se descarta; (3) llave (`viaje_id`, tipo, instante), que dan las reglas 1, 2 y 4 sin tabla de llaves; (4) un `detectado` reentregado tras su `recuperado` se descarta por `cerrada_en`; (5) al pasar el viaje a `CERRADO` la condición se cierra en la misma transacción de `Transicionar` con `cerrada_en` = max(instante, `abierta_en`). `abrir` bloquea la fila del viaje (`FOR UPDATE`) para no dejar una condición abierta en un viaje que termina al mismo tiempo.
+- **`CANCELADO_POR_CLIENTE` no cierra nada:** solo se llega desde estados previos al curso, donde `SIN_SENAL` nunca se abre, y esa transacción es de `op_asignacion`, sin GRANT sobre `condicion_viaje` (no se agrega ninguno).
+- **Visibilidad:** `condiciones_activas` del detalle interno incluye `SIN_SENAL` con el alcance que ya aplica `ObtenerViaje` (monitorista por clientes, supervisor, coordinador, jefe operativo y administrador). El cliente no la ve: `ObtenerViaje` la quita de `CondicionesActivas` cuando la audiencia es Cliente, y `listarIncidencias` e `incidenciasAbiertas` ya filtran `tipo = 'INCIDENCIA'` (el seguimiento del cliente en `bff` solo usa `IncidenciasActivas`).
+- Pruebas: reentrega del `detectado` y del `recuperado`, `detectado` reentregado tras el `recuperado`, orden invertido (`recuperado` sin fila abierta y con `recuperado_en` < `abierta_en`), viaje que no está en curso o no existe, cierre por término del viaje (incluido `abierta_en` posterior al reloj) y el consumidor con eventos inválidos, descartados y de otro tipo; el cliente no recibe `SIN_SENAL` y el interno sí.
+- **Despliegue:** la suscripción nueva exige que el fanout acepte `sin_senal.*` (nota de despliegue del contrato). `mensajeria` y `reportes` reciben por primera vez `viaje.condicion_abierta` y `viaje.condicion_cerrada` con `SIN_SENAL` y deben tolerarlo.
+- **Limitación conocida:** si un `recuperado` llega ANTES que su `detectado` (orden invertido entre eventos del mismo viaje), el contrato manda descartarlo y la condición queda abierta hasta el siguiente `recuperado` o el término del viaje. El bus ordena por `viaje_id`, así que no debería ocurrir.
+
+**Archivos modificados:** `go.mod`, `go.sum`, `operacion.go`, `consultas_integration_test.go`, `internal/viajes/{sinsenal,transicion}.go`, `internal/viajes/sinsenal_integration_test.go`, `internal/consumidores/{sinsenal,sinsenal_test,doc}.go`.
+
 ## 2026-12-04 16:40 — `roster`: publica `unidad.cambiada` y la republica al arrancar (E2-T12 PR 3, DEC-163 #16)
 
 **Para quién:** `pf-svc-core` (acción obligatoria al subir este pin, abajo), `pf-svc-procesamiento` (consumidor) y quien opera la base.
