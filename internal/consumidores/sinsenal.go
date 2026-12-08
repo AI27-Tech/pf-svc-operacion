@@ -13,6 +13,7 @@ import (
 
 	eventosv1 "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/eventos/ai27/eventos/v1"
 	"github.com/AI27-Tech/pf-pkg-platform-go/bus"
+	"github.com/AI27-Tech/pf-svc-operacion/internal/viajes"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -87,7 +88,12 @@ func (c *ConsumidorSinSenal) Procesar(ctx context.Context, s bus.Sobre) error {
 		return fmt.Errorf("consumidores: aplicar %s: %w", s.Tipo, err)
 	}
 	if motivo != "" {
-		c.log.Warn("operacion: evento de SIN_SENAL descartado",
+		// La reentrega at-least-once hace esperables estos dos descartes: Info.
+		nivel := slog.LevelWarn
+		if motivo == viajes.DescarteYaAbierta || motivo == viajes.DescarteSinAbierta {
+			nivel = slog.LevelInfo
+		}
+		c.log.Log(ctx, nivel, "operacion: evento de SIN_SENAL descartado",
 			slog.String("tipo", s.Tipo), slog.String("viaje_id", viajeRaw),
 			slog.String("evento_id", s.EventoID), slog.String("motivo", motivo))
 	}
