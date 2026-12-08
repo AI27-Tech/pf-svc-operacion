@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 2026-12-08 12:00 — `operacion`: pruebas de concurrencia y de terminales para `SIN_SENAL` y descartes por reentrega en Info (E2-T14, DEC-166 #15)
+
+**Para quién:** quien mantiene `operacion` y quien opera los logs del consumidor `operacion-sin-senal`.
+
+**Cambios:**
+- **Prueba concurrente** `TestSinSenalCarreraConCierre`: `AbrirSinSenal` contra `Transicionar` a `CERRADO` lanzados a la vez, 50 iteraciones. El viaje siempre termina `CERRADO` sin fila `SIN_SENAL` abierta; si el detectado ganó, su fila queda cerrada con un solo `viaje.condicion_cerrada`; si perdió, se descarta sin escribir. Se verificó que falla al quitar el `FOR UPDATE` de `AbrirSinSenal` y al quitar el cierre por término. Corrida local: 48 veces ganó la apertura y 2 el cierre.
+- **Prueba de terminales** `TestTerminalDesdeEnCursoCierraSinSenal`: recorre las aristas del contrato desde un estado en curso hacia un estado terminal y exige que el destino cierre la condición (hoy solo `CERRADO`). Falla si una ola futura permite cancelar un viaje en curso.
+- **Log del consumidor:** los descartes `DescarteYaAbierta` y `DescarteSinAbierta`, esperables con entrega at-least-once, pasan de `Warn` a `Info`. Los demás descartes siguen en `Warn`. Con prueba de nivel.
+- Sin cambio de comportamiento fuera del nivel de log. No se encontró ningún bug.
+
+**Archivos modificados:** `internal/consumidores/{sinsenal,sinsenal_test}.go`, `internal/viajes/sinsenal_integration_test.go`, `internal/viajes/sinsenal_terminales_test.go`.
+
 ## 2026-12-07 17:30 — `operacion`: consume `sin_senal.detectado` y `sin_senal.recuperado` y abre y cierra la condición `SIN_SENAL` (E2-T14, DEC-166)
 
 **Para quién:** `pf-svc-core` (cablea el consumidor durable nuevo), `pf-svc-procesamiento` (productor de los eventos), `pf-svc-bff` y el panel interno (ven la condición en `condiciones_activas`), y quien opera la base.

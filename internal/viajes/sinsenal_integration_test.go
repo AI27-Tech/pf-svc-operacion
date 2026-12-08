@@ -2,6 +2,7 @@ package viajes_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,4 +177,68 @@ func TestSinSenalSeCierraAlTerminarElViaje(t *testing.T) {
 	if f[0][1] == nil || !f[0][1].Equal(futuro) {
 		t.Errorf("cerrada_en = %v, want %v (max con abierta_en)", f[0][1], futuro)
 	}
+}
+
+// Carrera entre el consumidor (AbrirSinSenal) y el cierre del viaje (Transicionar
+// a CERRADO), que cierra SIN_SENAL en su tx. Sea cual sea el orden, el viaje
+// termina CERRADO sin fila abierta; si el detectado ganó, su fila quedó cerrada
+// con un solo condicion_cerrada; si perdió, se descartó sin escribir.
+// Observación 3 de .scratch/semantic-review/operacion-122.md.
+func TestSinSenalCarreraConCierre(t *testing.T) {
+	ctx := context.Background()
+	svc := prepara(t, ctx)
+	const iteraciones = 50
+	var ganoAbrir, ganoCierre int
+	for i := 0; i < iteraciones; i++ {
+		id := viajeEnCurso(t, ctx, svc)
+		forzarEstado(t, ctx, id, "EN_DESTINO")
+
+		arranque := make(chan struct{})
+		var wg sync.WaitGroup
+		var motivo string
+		var errAbrir, errCierre error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-arranque
+			motivo, errAbrir = svc.AbrirSinSenal(ctx, id, t0)
+		}()
+		go func() {
+			defer wg.Done()
+			<-arranque
+			_, errCierre = transicionarInterno(svc, ctx, id,
+				operclient.TransicionEntrada{AEstado: operclient.CERRADO, MotivoCierre: ptrMotivo(operclient.Normal)}, "jefe_operativo")
+		}()
+		close(arranque)
+		wg.Wait()
+
+		if errAbrir != nil || errCierre != nil {
+			t.Fatalf("iteración %d: abrir=%v cierre=%v", i, errAbrir, errCierre)
+		}
+		if e := estadoDe(t, ctx, id); e != "CERRADO" {
+			t.Fatalf("iteración %d: estado = %s, want CERRADO", i, e)
+		}
+		f := filasSinSenal(t, ctx, id)
+		for _, fila := range f {
+			if fila[1] == nil {
+				t.Fatalf("iteración %d: SIN_SENAL abierta en un viaje CERRADO", i)
+			}
+		}
+		n := contarEventos(t, ctx, "viaje.condicion_cerrada", id.String())
+		switch motivo {
+		case "":
+			ganoAbrir++
+			if len(f) != 1 || n != 1 {
+				t.Fatalf("iteración %d: abrió, filas=%d condicion_cerrada=%d, want 1 y 1", i, len(f), n)
+			}
+		case viajes.DescarteViajeNoEnCurso:
+			ganoCierre++
+			if len(f) != 0 || n != 0 {
+				t.Fatalf("iteración %d: descartó pero filas=%d condicion_cerrada=%d", i, len(f), n)
+			}
+		default:
+			t.Fatalf("iteración %d: motivo inesperado %q", i, motivo)
+		}
+	}
+	t.Logf("abrió primero: %d, cerró primero: %d de %d", ganoAbrir, ganoCierre, iteraciones)
 }

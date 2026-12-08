@@ -10,6 +10,7 @@ import (
 
 	"github.com/AI27-Tech/pf-pkg-platform-go/bus"
 	"github.com/AI27-Tech/pf-svc-operacion/internal/consumidores"
+	"github.com/AI27-Tech/pf-svc-operacion/internal/viajes"
 	"github.com/google/uuid"
 )
 
@@ -89,6 +90,28 @@ func TestSinSenalDescarteDeReglaSeLoguea(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "descartado") {
 		t.Errorf("falta el log del descarte: %q", buf.String())
+	}
+}
+
+// La reentrega at-least-once hace esperables DescarteYaAbierta y DescarteSinAbierta:
+// van en Info. Los demás descartes siguen en Warn.
+func TestSinSenalNivelDelDescarte(t *testing.T) {
+	casos := map[string]string{
+		viajes.DescarteYaAbierta:        "level=INFO",
+		viajes.DescarteSinAbierta:       "level=INFO",
+		viajes.DescarteViajeNoEnCurso:   "level=WARN",
+		viajes.DescarteViajeInexistente: "level=WARN",
+	}
+	for motivo, nivel := range casos {
+		var buf bytes.Buffer
+		c := consumidores.NuevoConsumidorSinSenal(&condFake{motivo: motivo}, slog.New(slog.NewTextHandler(&buf, nil)))
+		if err := c.Procesar(context.Background(), sobreSS("sin_senal.detectado",
+			`{"viaje_id":"`+uuid.New().String()+`","detectado_en":"2026-12-07T10:00:00Z"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), nivel) {
+			t.Errorf("motivo %q: want %s, got %q", motivo, nivel, buf.String())
+		}
 	}
 }
 
