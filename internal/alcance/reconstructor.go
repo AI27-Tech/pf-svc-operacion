@@ -40,7 +40,7 @@ func NuevoReconstructor(suscripcion worker.Worker, snapshot Snapshot, proy *Proy
 func (r *reconstructor) Name() string { return "operacion-alcance" }
 
 // Ready es not-ready hasta que la precarga converge (con su causa si falló);
-// después delega en la suscripción.
+// después delega en la suscripción, que es la cola durable (no Redis).
 func (r *reconstructor) Ready(ctx context.Context) error {
 	if !r.convergido.Load() {
 		if ep := r.errPrecarga.Load(); ep != nil {

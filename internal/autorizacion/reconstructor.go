@@ -53,8 +53,10 @@ func (r *reconstructor) Name() string { return "operacion-revocacion" }
 
 // Ready reporta not-ready hasta que la precarga converge (ADR 26 §4). Si la
 // precarga falló, incluye la causa. Una vez convergido, delega en la readiness
-// del worker de suscripción, de modo que una réplica que perdió el canal tras
-// converger vuelva a not-ready.
+// del worker de suscripción. En la difusión Redis ese Ready espera solo la
+// primera suscripción confirmada; una pérdida posterior del canal no lo baja a
+// not-ready. Esa degradación la cubre la frescura (>15 s sin señal consulta la
+// autoridad, ADR 26 §5).
 func (r *reconstructor) Ready(ctx context.Context) error {
 	if !r.convergido.Load() {
 		if ep := r.errPrecarga.Load(); ep != nil {
