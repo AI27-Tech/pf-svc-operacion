@@ -3,11 +3,14 @@
 Módulo `operacion` de AI27: dueño del progreso de un viaje —su creación, su
 máquina de estados, su asignación de recursos, su bitácora y su auditoría
 probatoria— dentro de **una sola frontera transaccional indivisible**. Además
-es dueño del roster de `unidades` (ADR 31 §5). Capa de dominio; vive dentro del
+es dueño del roster de `unidades` (ADR 31 §5) y de la `solicitud` previa al
+viaje (módulo `solicitudes`). Capa de dominio; vive dentro del
 deployable `core`.
 
-Estado: **scaffolding inicial** (prompt 04). Estructura y cableado; sin lógica
-de negocio real todavía. Contrato fijado en `pf-pkg-contracts` v0.1.0-tracer.3.
+Estado: V1 implementada y V2 en curso. Incluye el módulo `solicitudes` (cotización,
+pago y aprobación previos al viaje, ADR 38 y 39) y la condición `SIN_SENAL` desde
+los eventos de `procesamiento` (DEC-166). Contrato fijado en `pf-pkg-contracts`
+`v0.1.0-tracer.55` y plantilla `pf-pkg-platform-go` `v0.1.18` (ver `go.mod`).
 
 ## Seis esquemas, seis roles, una transacción
 
@@ -38,8 +41,10 @@ otro rol de ningún otro servicio puede introducir otra sin un ADR.
 - **Máquina de estados importada, no declarada:** se consume
   `pf-pkg-contracts/.../estados` (`EstadoViaje`, `PuedeTransicionar`, …).
   `viajes` es la única autoridad de transición; `viaje.estado` se restringe por
-  constraint a los 13 tokens generados. INCIDENCIA y SIN_SENAL son **condiciones
-  ortogonales**, nunca estados (P15).
+  constraint a los 10 tokens generados (migración `viajes/0007`; el viaje nace
+  siempre en `APROBADO`, ADR 38). INCIDENCIA y SIN_SENAL son **condiciones
+  ortogonales**, nunca estados (P15). La solicitud tiene su propia máquina
+  (`estados.PuedeTransicionarSolicitud`) en `internal/solicitudes`.
 - **Reserva por exclusión:** `asignacion.reserva_recurso` tiene
   `EXCLUDE USING gist (unidad_id WITH =, ventana WITH &&)` (extensión
   `btree_gist`). Se reserva la **unidad completa** (escolta de 1..N unidades);
@@ -51,10 +56,24 @@ otro rol de ningún otro servicio puede introducir otra sin un ADR.
   un solo outbox en `viajes`; `asignacion` escribe `viaje.asignado`/`reasignado`
   ahí dentro de su transacción (vía la excepción de GRANT). `bitacora` y
   `auditoria` no publican eventos.
-- **Consumidores idempotentes en memoria (ADR 34):** `catalogo.actualizado` y
-  `sesion.revocada` deduplican por `evento_id` en memoria; su efecto es en
-  memoria (caché / proyección de revocación reconstruida desde snapshot, ADR 26),
-  sin tabla `inbox_evento`.
+- **Outboxes por esquema:** además del de `viajes`, `solicitudes.outbox`
+  (`solicitud.creada`, `solicitud.estado_cambiado`) y `roster.outbox`
+  (`unidad.cambiada`, que también se republica al arrancar, DEC-163 #16). Cada uno
+  tiene su relay con el pool de su rol; los de `roster` y `solicitudes` exigen
+  `search_path` de su esquema en el rol.
+- **Consumidores** (en `Workers()`, solo si `core` inyecta `Subscriber` o
+  `Broadcaster`):
+  - `catalogo.actualizado` (`operacion-catalogos`) y `sesion.revocada`: dedup en
+    memoria, sin tabla `inbox_evento` (ADR 34); invalidan la caché de aptitud y
+    alimentan la proyección de revocación (ADR 26).
+  - `alcance.cambiado` (`operacion-alcance`): proyección durable en
+    `viajes.alcance_sujeto` (ver abajo).
+  - `emergencia.nota_agregada` (`operacion-emergencia`): proyecta la nota a la
+    bitácora del viaje; idempotente por `evento_id` en la base.
+  - `sin_senal.detectado` / `sin_senal.recuperado` (`operacion-sin-senal`): abren
+    y cierran la condición `SIN_SENAL` en `viajes.condicion_viaje`, sin cambiar
+    el estado; al cerrarse el viaje la condición se cierra en la misma
+    transacción (DEC-166).
 - **Alcance del monitoreo por cliente (DEC-149, tracer.41):** `jefe_operativo`
   y `administrador` ven todos los viajes; `monitorista`, `supervisor` y
   `coordinador`, los de sus clientes efectivos que pasaron por `APROBADO`;
@@ -70,6 +89,10 @@ otro rol de ningún otro servicio puede introducir otra sin un ADR.
   roster y no interviene.
 - **Aptitud informativa (DEC-055):** `AptitudRecursos` consulta aptitud pero
   **nunca gatea**. El único rechazo de asignación es la reserva fallida.
+- **Solicitudes (E10, ADR 38 y 39):** `internal/solicitudes` crea, cotiza,
+  reprograma, cancela, registra el pago y aprueba o rechaza; un worker de
+  vencimiento corre sin bus. Al aprobar crea el viaje (mismo id) en la misma
+  transacción, con el GRANT acotado de `op_solicitudes`.
 
 ## Aristas
 
@@ -83,9 +106,60 @@ otro rol de ningún otro servicio puede introducir otra sin un ADR.
 - `operacion → catalogos` también lee clientes (`obtenerCliente`, puerto
   `AtomosCatalogo`) para validar el `cliente_id` de una unidad.
 - No llama a `mensajeria`, `reportes`, `realtime` ni `procesamiento`: todo les
-  llega por evento. No importa ningún otro `pf-svc-*`.
+  llega por evento (y `procesamiento` le entrega `sin_senal.*` por el bus). No importa ningún otro `pf-svc-*`.
+
+## Rutas HTTP
+
+`Routes(mux)` monta las rutas protegidas bajo `/api/v1` solo si `Deps.Verificador`
+no es nil; sin él no monta ninguna (nunca un endpoint sin autenticar). Toda ruta
+de `/viajes/{id}/...` pasa antes por la guarda de alcance. `crearViaje`,
+`listarViajes` y `obtenerViaje` no se montan: los sirve `bff` en proceso vía
+`Consultas()`.
+
+- **Viaje:** `POST .../transiciones`, `GET|POST|PATCH .../asignacion`,
+  `PATCH .../eta`, `PATCH .../fecha-hora`, `GET|PATCH .../ficha`,
+  `GET|POST .../bitacora`, `GET|POST .../incidencias`,
+  `PATCH .../incidencias/{iid}`, `GET|POST .../estadias`,
+  `PATCH .../estadias/{eid}`, `POST .../descargas`, `GET .../adjuntos`,
+  `POST .../adjuntos/intenciones-subida`, `GET .../adjuntos/{aid}/descarga`.
+- **Roster:** `GET|POST /unidades`, `GET|PATCH /unidades/{id}`.
+- **Solicitudes:** `POST|GET /solicitudes`, `GET /solicitudes/{id}`,
+  `GET .../historico`, `PUT .../cotizacion`, `PUT .../fecha-hora`,
+  `POST .../rechazo-cotizacion`, `POST .../cancelacion`, `PUT .../pago`,
+  `POST .../reversa-pago`, `POST .../aprobacion`, `POST .../rechazo`.
+
+Las firmas y los cuerpos salen de `pf-pkg-contracts` (`operacion.yaml`).
+
+## Migraciones
+
+Embebidas en `migrations/` (`migrations.FS`), una carpeta por esquema
+(`viajes`, `bitacora`, `auditoria`, `roster`, `asignacion`, `solicitudes`).
+Orden y aplicación en dos fases (todos los `0001`, luego los `0002`) documentados
+en `migrations/migrations.go`: `op_asignacion` se crea en el último esquema y los
+GRANT cruzados viven en los `0002` de los demás. Las aplica `cmd/migrate` de
+`pf-svc-core`, no este repo. Requisito de despliegue: los roles `op_roster` y
+`op_solicitudes` necesitan `search_path` de su esquema (sus outboxes se usan sin
+calificar).
+
+## Pruebas y CI
+
+```bash
+go build ./... && go vet ./... && go test ./...
+```
+
+Las pruebas de integración se saltan sin Postgres. Para correrlas, define
+`OPERACION_TEST_DB` con un DSN con privilegios de `CREATE ROLE` y `CREATE SCHEMA`
+(`internal/dbtest`). El CI (`.github/workflows/ci.yml`, Go 1.27) corre build, vet,
+test, el build de `cmd/api` y `arch-test` (`pf-pkg-platform-go/tools/arch-test`),
+que verifica las dos únicas aristas salientes (`catalogos` e `identidad`). Los
+repos `AI27-Tech/*` son privados: en local, `GOPRIVATE=github.com/AI27-Tech/*`.
 
 ## Correr standalone (I5)
+
+`cmd/api` arranca solo para comprobar que el módulo vive sin `core` (`/health` y
+`/ready`). **No monta las rutas de negocio**: no cablea `Verificador`, ni bus, ni
+el pool de `solicitudes`, ni aplica migraciones (hay un `TODO` en `main.go`); su
+adaptador de átomos es un stub. El servicio completo corre dentro de `pf-svc-core`.
 
 ```bash
 SERVICE_NAME=operacion HTTP_ADDR=:8080 \
@@ -98,35 +172,8 @@ SERVICE_NAME=operacion HTTP_ADDR=:8080 \
   go run ./cmd/api
 ```
 
-## Brechas de contrato (reportadas; bloquean partes del scaffold)
-
-Verificado contra `pf-pkg-contracts` v0.1.0-tracer.3. Lo presente se usa; lo
-desalineado o ausente se reporta y **no se escribe a mano** (contrato primero).
-
-| Superficie | Estado en tracer.3 | Efecto |
-|---|---|---|
-| Enum/grafo de estados (Go) | ✅ presente | se importa y se usa |
-| operacion operationIds (crear/transicionar/asignar/bitácora/incidencias/auditoría) | ✅ presentes | implementables conforme se escriban los casos de uso |
-| aptitud de unidad y custodio (catalogos) | ✅ presente | el puerto `AptitudRecursos` se tipa con ellos |
-| **Átomo `vehículo` (ADR 31)** en lugar de `Unidad` (ADR 24) | ❌ el contrato aún dice `/unidades` | el puerto usa `Unidad`; el rename espera a tracer.4 (C3) |
-| **Asignación por escolta (1..N unidades)** | ❌ `asignarRecursos` pide `unidad_id`+`custodios_ids` (ADR 24) | la forma de asignación se alinea en tracer.4 |
-| Eventos `viaje.asignado/reasignado` con escolta | ❌ llevan `unidad_id`+`custodios_ids` | ídem |
-| `obtenerVehiculo`/`obtenerCustodio` por id (catalogos) | ✅ presentes | puerto `AtomosCatalogo` (E8-T21): tipo de la unidad y referencias válidas |
-| `PATCH /viajes/{id}/eta` sin `stale` (ADR 20) | ❌ el contrato trae `eta_cliente.obsoleto` | no se implementa el cálculo de obsolescencia |
-| Guarda `ningun_recurso_no_apto` / 409 `recurso_no_apto` | ⚠️ el contrato aún los trae | **NO se implementan** (DEC-055); se van en tracer.4 |
-| Rutas del roster de `unidades` (E1-HU-031) | ✅ presentes | `listarUnidades` (E8-T10); `crearUnidad`/`obtenerUnidad`/`modificarUnidad` (E8-T21, DEC-142). Los `409` de unidades aún no están en el contrato |
-
-## Decisiones de arquitectura resueltas (antes pendientes)
-
-Tres huecos que el scaffold inicial dejó abiertos se decidieron como ADRs:
-
-- **Roster de `unidades` → esquema `roster` + rol `op_roster`** (ADR 33, DEC-066).
-  `operacion` pasa a cinco esquemas; `op_asignacion` extiende su excepción de
-  GRANT con lectura de `roster`.
-- **Idempotencia de consumidores → dedup en memoria, sin `inbox_evento`**
-  (ADR 34, DEC-067). Enmienda acotada de ADR 29 para efectos en memoria.
-- **Eventos `viaje.*` → un solo outbox en `viajes`** (ADR 35, DEC-068).
-  `asignacion` deja de tener outbox. Enmienda acotada de ADR 29.
+`HTTP_ADDR` (por defecto `:8080`), `SERVICE_NAME` y `OTEL_EXPORTER_URL` (opcional)
+vienen de la plantilla `pf-pkg-platform-go/config`.
 
 ## Ramas
 

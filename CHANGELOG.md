@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 2026-12-21 18:00 — README al estado real de `pf-op-d`
+
+**Para quién:** quien se incorpora al repo o lo opera. Solo documentación; sin cambio de código ni de contrato.
+
+**Cambios:**
+- Quita el estado «scaffolding inicial» y las tablas de brechas contra `tracer.3` y de decisiones «pendientes», ya resueltas. El README fija `tracer.55` y plataforma `v0.1.18`.
+- Corrige los estados del viaje (10, no 13) y agrega el módulo `solicitudes`, los outboxes de `roster` y `solicitudes` y los cinco consumidores durables (`catalogo`, `alcance`, `emergencia`, `sin_senal`, `sesion.revocada`).
+- Agrega las rutas HTTP, las migraciones, las pruebas y el CI (`OPERACION_TEST_DB`) y aclara que `cmd/api` standalone no monta rutas de negocio.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-12-21 16:50 — Plataforma `v0.1.18`: el `Ready` de la difusión Redis ya no cae por un corte posterior (PR #73 de plataforma)
 
 **Para quién:** quien opera el servicio y lee `/ready`. Sin cambio de contrato ni de lógica propia.
