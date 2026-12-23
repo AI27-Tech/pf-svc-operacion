@@ -48,11 +48,12 @@ func (s *Servicio) GuardarFicha(ctx context.Context, id operclient.Id, in opercl
 		sets = append(sets, fmt.Sprintf("%s = $%d", col, len(args)))
 	}
 	if in.Tracto != nil {
-		set("tracto_placas", texto(in.Tracto.Placas))
-		set("tracto_economico", texto(in.Tracto.Economico))
-		set("tracto_marca", texto(in.Tracto.Marca))
-		set("tracto_modelo", texto(in.Tracto.Modelo))
-		set("tracto_color", texto(in.Tracto.Color))
+		t := tractoLimpio(in.Tracto)
+		set("tracto_placas", t.Placas)
+		set("tracto_economico", t.Economico)
+		set("tracto_marca", t.Marca)
+		set("tracto_modelo", t.Modelo)
+		set("tracto_color", t.Color)
 	}
 	if in.Contenedores != nil {
 		cs := []operclient.Contenedor{}
@@ -132,11 +133,26 @@ func fichaDe(ctx context.Context, tx pgx.Tx, id operclient.Id) (*operclient.Fich
 	if gps == nil {
 		gps = []uuid.UUID{}
 	}
-	f := &operclient.FichaTecnica{ViajeId: id, Contenedores: &cont, GpsIds: &gps}
-	if t != (operclient.Tracto{}) {
-		f.Tracto = &t
+	return &operclient.FichaTecnica{ViajeId: id, Contenedores: &cont, GpsIds: &gps, Tracto: tractoONil(t)}, nil
+}
+
+// tractoONil devuelve el tracto limpio, o nil si no trae ningún dato (contrato:
+// `tracto: null`). Limpia al leer porque la aprobación copia el tracto de la
+// solicitud tal cual, con vacíos o espacios.
+func tractoONil(t operclient.Tracto) *operclient.Tracto {
+	t = tractoLimpio(&t)
+	if t == (operclient.Tracto{}) {
+		return nil
 	}
-	return f, nil
+	return &t
+}
+
+// tractoLimpio aplica texto() a cada campo del tracto, igual que GuardarFicha.
+func tractoLimpio(t *operclient.Tracto) operclient.Tracto {
+	if t == nil {
+		return operclient.Tracto{}
+	}
+	return operclient.Tracto{Placas: texto(t.Placas), Economico: texto(t.Economico), Marca: texto(t.Marca), Modelo: texto(t.Modelo), Color: texto(t.Color)}
 }
 
 // texto normaliza un campo libre: ausente, vacío o de solo espacios ⇒ nil.
