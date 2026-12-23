@@ -17,15 +17,25 @@ import (
 // que coincidan (DEC-167 #6, DEC-187 #3).
 func tractoDeViaje(t *testing.T, api operacion.ConsultasAPI, ctx context.Context, id operclient.Id) *operclient.Tracto {
 	t.Helper()
-	pag, err := api.ListarViajes(ctx, operclient.ListarViajesParams{})
-	if err != nil {
-		t.Fatalf("listar: %v", err)
-	}
 	var enLista *operclient.Tracto
-	for _, v := range pag.Items {
-		if v.Id == id {
-			enLista = v.Tracto
+	encontrado := false
+	for params := (operclient.ListarViajesParams{}); !encontrado; {
+		pag, err := api.ListarViajes(ctx, params)
+		if err != nil {
+			t.Fatalf("listar: %v", err)
 		}
+		for _, v := range pag.Items {
+			if v.Id == id {
+				enLista, encontrado = v.Tracto, true
+			}
+		}
+		if pag.CursorSiguiente == nil {
+			break
+		}
+		params.Cursor = pag.CursorSiguiente
+	}
+	if !encontrado {
+		t.Fatalf("listar no devolvió el viaje %s", id)
 	}
 	det, err := api.ObtenerViaje(ctx, id)
 	if err != nil {
@@ -49,6 +59,12 @@ func TestTractoVigenteEnViaje(t *testing.T) {
 	jefe := auth.ContextWithClaims(ctx, claimsJefe)
 	mon := auth.ContextWithClaims(ctx, claimsMonitorista)
 	s := func(v string) *string { return &v }
+	v := func(p *string) string { // sin panic si el campo es nil
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
 
 	// Solicitud con tracto → aprobar → listar/obtener lo devuelven.
 	idSol := sembrarPagada(t, ctx)
@@ -60,7 +76,7 @@ func TestTractoVigenteEnViaje(t *testing.T) {
 		t.Fatalf("aprobar: %d %s", rec.Code, rec.Body)
 	}
 	got := tractoDeViaje(t, api, jefe, idSol)
-	if got == nil || *got.Placas != "ABC-123" || *got.Marca != "Kenworth" || got.Economico != nil {
+	if got == nil || v(got.Placas) != "ABC-123" || v(got.Marca) != "Kenworth" || got.Economico != nil {
 		t.Fatalf("tracto copiado al aprobar: %+v", got)
 	}
 
@@ -70,8 +86,28 @@ func TestTractoVigenteEnViaje(t *testing.T) {
 		t.Fatalf("guardar ficha: %v", err)
 	}
 	got = tractoDeViaje(t, api, jefe, idSol)
-	if got == nil || *got.Placas != "ZZZ-999" || *got.Economico != "T-1" || got.Marca != nil {
+	if got == nil || v(got.Placas) != "ZZZ-999" || v(got.Economico) != "T-1" || got.Marca != nil {
 		t.Errorf("tracto tras la ficha: %+v", got)
+	}
+
+	// La ficha lo borra (`tracto: null` llega como &Tracto{}) → nil.
+	if _, err := api.GuardarFicha(mon, idSol, operclient.FichaTecnicaEntrada{Tracto: &operclient.Tracto{}}); err != nil {
+		t.Fatalf("borrar tracto en la ficha: %v", err)
+	}
+	if got := tractoDeViaje(t, api, jefe, idSol); got != nil {
+		t.Errorf("tracto tras borrarlo en la ficha: %+v", got)
+	}
+
+	// Solicitud con tracto en blanco → nil, nunca un objeto vacío (llegaría al cliente).
+	idBlanco := sembrarPagada(t, ctx)
+	admin, cerrar = dbtest.AdminConn(t, ctx)
+	dbtest.Exec(t, ctx, admin, `UPDATE solicitudes.solicitud SET tracto='{"placas":"","marca":"  "}' WHERE id='`+idBlanco.String()+`'`)
+	cerrar()
+	if rec := llamar(t, mux, http.MethodPost, "/api/v1/solicitudes/"+idBlanco.String()+"/aprobacion", "jefe_operativo", ``); rec.Code != http.StatusOK {
+		t.Fatalf("aprobar en blanco: %d %s", rec.Code, rec.Body)
+	}
+	if got := tractoDeViaje(t, api, jefe, idBlanco); got != nil {
+		t.Errorf("tracto en blanco de la solicitud: %+v", got)
 	}
 
 	// Sin tracto → nil. Con tracto al crear → se guarda, vacíos como NULL, y Crear lo devuelve.
@@ -81,17 +117,17 @@ func TestTractoVigenteEnViaje(t *testing.T) {
 	}
 	cli := uuid.New()
 	fecha := time.Now().Add(24 * time.Hour).UTC()
-	v, err := api.CrearViaje(jefe, operclient.CrearViajeEntrada{
+	vj, err := api.CrearViaje(jefe, operclient.CrearViajeEntrada{
 		ClienteId: &cli, Origen: "O", Destinos: []operclient.Destino{{Nombre: "D"}}, FechaHoraServicio: &fecha,
 		Tracto: &operclient.Tracto{Placas: s("OPE-001"), Color: s("  ")},
 	})
 	if err != nil {
 		t.Fatalf("crear con tracto: %v", err)
 	}
-	if v.Tracto == nil || *v.Tracto.Placas != "OPE-001" || v.Tracto.Color != nil {
-		t.Errorf("Crear devolvió %+v", v.Tracto)
+	if vj.Tracto == nil || v(vj.Tracto.Placas) != "OPE-001" || vj.Tracto.Color != nil {
+		t.Errorf("Crear devolvió %+v", vj.Tracto)
 	}
-	if got := tractoDeViaje(t, api, jefe, v.Id); got == nil || *got.Placas != "OPE-001" || got.Color != nil {
+	if got := tractoDeViaje(t, api, jefe, vj.Id); got == nil || v(got.Placas) != "OPE-001" || got.Color != nil {
 		t.Errorf("tracto del viaje creado: %+v", got)
 	}
 }

@@ -136,8 +136,11 @@ func fichaDe(ctx context.Context, tx pgx.Tx, id operclient.Id) (*operclient.Fich
 	return &operclient.FichaTecnica{ViajeId: id, Contenedores: &cont, GpsIds: &gps, Tracto: tractoONil(t)}, nil
 }
 
-// tractoONil devuelve el tracto, o nil si no trae ningún dato (contrato: `tracto: null`).
+// tractoONil devuelve el tracto limpio, o nil si no trae ningún dato (contrato:
+// `tracto: null`). Limpia al leer porque la aprobación copia el tracto de la
+// solicitud tal cual, con vacíos o espacios.
 func tractoONil(t operclient.Tracto) *operclient.Tracto {
+	t = tractoLimpio(&t)
 	if t == (operclient.Tracto{}) {
 		return nil
 	}
