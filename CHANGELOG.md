@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 2026-12-23 12:00 — `operacion`: `Viaje.tracto` en `listarViajes` y `obtenerViaje`; `crearViaje` guarda el tracto (DEC-167 #6, DEC-187 #3)
+
+**Para quién:** `pf-svc-bff` y los frontends, que leen el tracto vigente del viaje sin pedir la ficha.
+
+**Cambios:**
+- **Pin de contratos** `api-client-go` de `v0.1.0-tracer.55` a la pseudo-versión de desarrollo del commit `099384269980` de `pf-contracts-d` (ola `tracer.60`, PR #213). Se re-pinea al freeze `v0.1.0-tracer.60` antes de promover. Ningún otro módulo AI27 cambia; `go build ./...` pasa sin renombres de enum.
+- **Lectura:** `listarViajes` y `obtenerViaje` (y el `Viaje` que devuelven las demás operaciones, por compartir `leerViaje`) llenan `tracto` desde las cinco columnas `tracto_*` de `viajes.viaje`. Es `null` si las cinco están vacías. Como la ficha escribe en esas mismas columnas, el tracto de la ficha sobrescribe al de la solicitud.
+- **Defecto:** `crearViaje` descartaba `tracto` de `CrearViajeEntrada`. Ahora lo guarda con el mismo tratamiento que la ficha (texto vacío o de solo espacios ⇒ NULL) y lo devuelve en la respuesta.
+- `ficha.go` extrae `tractoONil` y `tractoLimpio`, que ahora comparten la ficha y el viaje.
+- **Pruebas:** `TestTractoVigenteEnViaje` (integración con BD): tracto copiado al aprobar, sobrescrito por la ficha, viaje sin tracto, y `crearViaje` con tracto.
+
+**Archivos modificados:** `go.mod`, `go.sum`, `internal/viajes/{servicio,ficha}.go`, `tracto_integration_test.go`, `CHANGELOG.md`
+
 ## 2026-12-21 16:50 — Plataforma `v0.1.18`: el `Ready` de la difusión Redis ya no cae por un corte posterior (PR #73 de plataforma)
 
 **Para quién:** quien opera el servicio y lee `/ready`. Sin cambio de contrato ni de lógica propia.

@@ -8,7 +8,7 @@ go 1.27
 // ningún otro pf-svc-*. Sin replace a rutas locales ni go.work versionado
 // (00 reglas 1 y 7).
 require (
-	github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go v0.1.0-tracer.55
+	github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go v0.1.0-tracer.20.0.20261223184101-099384269980
 	github.com/AI27-Tech/pf-pkg-platform-go v0.1.18
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.11.0
