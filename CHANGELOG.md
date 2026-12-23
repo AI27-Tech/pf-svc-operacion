@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-23 — Adopta api-client-go `v0.1.0-tracer.60` (bump por scripts/bump-contratos.sh)
+
+**Cambios:**
+- `go.mod` sube `api-client-go` de `v0.1.0-tracer.20.0.20261223184101-099384269980` a `v0.1.0-tracer.60` (ref `v0.1.0-tracer.60`). `go build` y `go vet` sin cambios de código.
+
 ## 2026-12-23 12:00 — `operacion`: `Viaje.tracto` en `listarViajes` y `obtenerViaje`; `crearViaje` guarda el tracto (DEC-167 #6, DEC-187 #3)
 
 **Para quién:** `pf-svc-bff` y los frontends, que leen el tracto vigente del viaje sin pedir la ficha.
