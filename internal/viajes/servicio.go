@@ -93,6 +93,7 @@ func (s *Servicio) Crear(ctx context.Context, in operclient.CrearViajeEntrada, r
 
 	id := uuid.New()
 	ahora := time.Now().UTC()
+	tracto := tractoLimpio(in.Tracto)
 
 	tx, err := s.tx.Begin(ctx)
 	if err != nil {
@@ -101,9 +102,11 @@ func (s *Servicio) Crear(ctx context.Context, in operclient.CrearViajeEntrada, r
 	defer func() { _ = tx.Rollback(ctx) }() // no-op tras commit
 
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO viajes.viaje (id, estado, cliente_id, origen, fecha_hora_servicio, tipo_servicio, creado_en, nacio_de_solicitud)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		`INSERT INTO viajes.viaje (id, estado, cliente_id, origen, fecha_hora_servicio, tipo_servicio, creado_en, nacio_de_solicitud,
+		    tracto_placas, tracto_economico, tracto_marca, tracto_modelo, tracto_color)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 		id, string(operclient.APROBADO), *in.ClienteId, in.Origen, in.FechaHoraServicio, in.TipoServicio, ahora, sinPenalizacion,
+		tracto.Placas, tracto.Economico, tracto.Marca, tracto.Modelo, tracto.Color,
 	); err != nil {
 		return nil, fmt.Errorf("operacion: insertar viaje: %w", err)
 	}
@@ -167,6 +170,7 @@ func (s *Servicio) Crear(ctx context.Context, in operclient.CrearViajeEntrada, r
 		Destinos:          in.Destinos,
 		FechaHoraServicio: in.FechaHoraServicio,
 		CreadoEn:          ahora,
+		Tracto:            tractoONil(tracto),
 		// Creado por Operación: no nació de una solicitud pagada (DEC-148 #27).
 		CancelacionConPenalizacion: &sinPenalizacion,
 	}, nil
@@ -246,11 +250,14 @@ func (s *Servicio) leerViaje(ctx context.Context, tx pgx.Tx, id operclient.Id) (
 		eta       *time.Time
 		creado    time.Time
 		penaliza  bool
+		tracto    operclient.Tracto
 	)
 	err := tx.QueryRow(ctx,
-		`SELECT estado, cliente_id, origen, fecha_hora_servicio, eta_estimado, creado_en, nacio_de_solicitud
+		`SELECT estado, cliente_id, origen, fecha_hora_servicio, eta_estimado, creado_en, nacio_de_solicitud,
+		        tracto_placas, tracto_economico, tracto_marca, tracto_modelo, tracto_color
 		   FROM viajes.viaje WHERE id = $1`, id,
-	).Scan(&estado, &clienteID, &origen, &fhs, &eta, &creado, &penaliza)
+	).Scan(&estado, &clienteID, &origen, &fhs, &eta, &creado, &penaliza,
+		&tracto.Placas, &tracto.Economico, &tracto.Marca, &tracto.Modelo, &tracto.Color)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, platformerrors.NewNoEncontrado("operacion: viaje %s no encontrado", id)
 	}
@@ -273,6 +280,7 @@ func (s *Servicio) leerViaje(ctx context.Context, tx pgx.Tx, id operclient.Id) (
 		CreadoEn:          creado,
 		// DEC-148 #14: la marca de penalización es el origen del viaje.
 		CancelacionConPenalizacion: &penaliza,
+		Tracto:                     tractoONil(tracto),
 	}, nil
 }
 
@@ -394,7 +402,8 @@ func (s *Servicio) listar(ctx context.Context, params operclient.ListarViajesPar
 	}
 	args = append(args, paginaMax+1) // +1 para saber si hay página siguiente
 	q := fmt.Sprintf(
-		`SELECT id, estado, cliente_id, origen, fecha_hora_servicio, eta_estimado, creado_en, nacio_de_solicitud
+		`SELECT id, estado, cliente_id, origen, fecha_hora_servicio, eta_estimado, creado_en, nacio_de_solicitud,
+		        tracto_placas, tracto_economico, tracto_marca, tracto_modelo, tracto_color
 		   FROM viajes.viaje v %s ORDER BY creado_en DESC, id DESC LIMIT $%d`, where, n)
 
 	rows, err := tx.Query(ctx, q, args...)
@@ -413,8 +422,10 @@ func (s *Servicio) listar(ctx context.Context, params operclient.ListarViajesPar
 			eta       *time.Time
 			creado    time.Time
 			penaliza  bool
+			tracto    operclient.Tracto
 		)
-		if err := rows.Scan(&id, &estado, &clienteID, &origen, &fhs, &eta, &creado, &penaliza); err != nil {
+		if err := rows.Scan(&id, &estado, &clienteID, &origen, &fhs, &eta, &creado, &penaliza,
+			&tracto.Placas, &tracto.Economico, &tracto.Marca, &tracto.Modelo, &tracto.Color); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("operacion: escanear viaje: %w", err)
 		}
@@ -422,7 +433,7 @@ func (s *Servicio) listar(ctx context.Context, params operclient.ListarViajesPar
 		items = append(items, operclient.Viaje{
 			Id: id, Estado: operclient.EstadoViaje(estado), ClienteId: &cid,
 			Origen: origen, FechaHoraServicio: fhs, EtaEstimado: eta, CreadoEn: creado,
-			CancelacionConPenalizacion: &penaliza,
+			CancelacionConPenalizacion: &penaliza, Tracto: tractoONil(tracto),
 		})
 		ids = append(ids, id.String())
 	}
