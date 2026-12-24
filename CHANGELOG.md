@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 2026-12-23 18:00 — README al estado real de `pf-op-d`
+
+**Para quién:** quien se incorpora al repo o lo opera. Solo documentación; sin cambio de código ni de contrato.
+
+**Cambios:**
+- Quita el estado «scaffolding inicial» y las tablas de brechas contra `tracer.3` y de decisiones «pendientes», ya resueltas. El README fija `tracer.60` y plataforma `v0.1.18`.
+- Corrige los estados del viaje (10, no 13) y agrega el módulo `solicitudes`, los outboxes de `roster` y `solicitudes` y los cinco consumidores durables (`catalogo`, `alcance`, `emergencia`, `sin_senal`, `sesion.revocada`).
+- Documenta el tracto vigente del viaje (`Viaje.tracto`, DEC-167 #6, DEC-187 #3).
+- Agrega las rutas HTTP, las migraciones, las pruebas y el CI (`OPERACION_TEST_DB`) y aclara que `cmd/api` standalone no monta rutas de negocio.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-12-23 — Adopta api-client-go `v0.1.0-tracer.60` (bump por scripts/bump-contratos.sh)
 
 **Cambios:**
