@@ -1,15 +1,34 @@
 # CHANGELOG
 
-## 2026-12-21 18:00 — README al estado real de `pf-op-d`
+## 2026-12-23 18:00 — README al estado real de `pf-op-d`
 
 **Para quién:** quien se incorpora al repo o lo opera. Solo documentación; sin cambio de código ni de contrato.
 
 **Cambios:**
-- Quita el estado «scaffolding inicial» y las tablas de brechas contra `tracer.3` y de decisiones «pendientes», ya resueltas. El README fija `tracer.55` y plataforma `v0.1.18`.
+- Quita el estado «scaffolding inicial» y las tablas de brechas contra `tracer.3` y de decisiones «pendientes», ya resueltas. El README fija `tracer.60` y plataforma `v0.1.18`.
 - Corrige los estados del viaje (10, no 13) y agrega el módulo `solicitudes`, los outboxes de `roster` y `solicitudes` y los cinco consumidores durables (`catalogo`, `alcance`, `emergencia`, `sin_senal`, `sesion.revocada`).
+- Documenta el tracto vigente del viaje (`Viaje.tracto`, DEC-167 #6, DEC-187 #3).
 - Agrega las rutas HTTP, las migraciones, las pruebas y el CI (`OPERACION_TEST_DB`) y aclara que `cmd/api` standalone no monta rutas de negocio.
 
 **Archivos modificados:** `README.md`, `CHANGELOG.md`
+
+## 2026-12-23 — Adopta api-client-go `v0.1.0-tracer.60` (bump por scripts/bump-contratos.sh)
+
+**Cambios:**
+- `go.mod` sube `api-client-go` de `v0.1.0-tracer.20.0.20261223184101-099384269980` a `v0.1.0-tracer.60` (ref `v0.1.0-tracer.60`). `go build` y `go vet` sin cambios de código.
+
+## 2026-12-23 12:00 — `operacion`: `Viaje.tracto` en `listarViajes` y `obtenerViaje`; `crearViaje` guarda el tracto (DEC-167 #6, DEC-187 #3)
+
+**Para quién:** `pf-svc-bff` y los frontends, que leen el tracto vigente del viaje sin pedir la ficha.
+
+**Cambios:**
+- **Pin de contratos** `api-client-go` de `v0.1.0-tracer.55` a la pseudo-versión de desarrollo del commit `099384269980` de `pf-contracts-d` (ola `tracer.60`, PR #213). Se re-pinea al freeze `v0.1.0-tracer.60` antes de promover. Ningún otro módulo AI27 cambia; `go build ./...` pasa sin renombres de enum.
+- **Lectura:** `listarViajes` y `obtenerViaje` llenan `tracto` desde las cinco columnas `tracto_*` de `viajes.viaje`; también cancelar, ETA y fecha/hora, por compartir `leerViaje`. `transicionarViaje` y `registrarDescarga` arman su propio `Viaje` y lo siguen devolviendo `null` (el contrato lo permite). Es `null` si las cinco están vacías o en blanco: se limpia al leer, porque la aprobación copia el tracto de la solicitud tal cual. Como la ficha escribe en esas mismas columnas, el tracto de la ficha sobrescribe al de la solicitud.
+- **Defecto:** `crearViaje` descartaba `tracto` de `CrearViajeEntrada`. Ahora lo guarda con el mismo tratamiento que la ficha (texto vacío o de solo espacios ⇒ NULL) y lo devuelve en la respuesta.
+- `ficha.go` extrae `tractoONil` y `tractoLimpio`, que ahora comparten la ficha y el viaje.
+- **Pruebas:** `TestTractoVigenteEnViaje` (integración con BD): tracto copiado al aprobar, sobrescrito y borrado por la ficha, solicitud con tracto en blanco (⇒ `null`), viaje sin tracto, y `crearViaje` con tracto.
+
+**Archivos modificados:** `go.mod`, `go.sum`, `internal/viajes/{servicio,ficha}.go`, `tracto_integration_test.go`, `CHANGELOG.md`
 
 ## 2026-12-21 16:50 — Plataforma `v0.1.18`: el `Ready` de la difusión Redis ya no cae por un corte posterior (PR #73 de plataforma)
 

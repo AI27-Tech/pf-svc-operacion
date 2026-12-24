@@ -10,7 +10,7 @@ deployable `core`.
 Estado: V1 implementada y V2 en curso. Incluye el módulo `solicitudes` (cotización,
 pago y aprobación previos al viaje, ADR 38 y 39) y la condición `SIN_SENAL` desde
 los eventos de `procesamiento` (DEC-166). Contrato fijado en `pf-pkg-contracts`
-`v0.1.0-tracer.55` y plantilla `pf-pkg-platform-go` `v0.1.18` (ver `go.mod`).
+`v0.1.0-tracer.60` y plantilla `pf-pkg-platform-go` `v0.1.18` (ver `go.mod`).
 
 ## Seis esquemas, seis roles, una transacción
 
@@ -87,6 +87,11 @@ otro rol de ningún otro servicio puede introducir otra sin un ADR.
   `identidad.listarAlcances` y su cursor; la réplica queda not-ready hasta
   converger. El cliente de la unidad (`roster.unidad.cliente_id`) es dato del
   roster y no interviene.
+- **Tracto vigente del viaje (DEC-167 #6, DEC-187 #3):** `Viaje.tracto` sale de las
+  cinco columnas `tracto_*` de `viajes.viaje` en `listarViajes` y `obtenerViaje`
+  (es `null` si están vacías). `crearViaje` guarda el tracto que recibe. La ficha
+  escribe en las mismas columnas, así que el tracto de la ficha sobrescribe al de
+  la solicitud.
 - **Aptitud informativa (DEC-055):** `AptitudRecursos` consulta aptitud pero
   **nunca gatea**. El único rechazo de asignación es la reserva fallida.
 - **Solicitudes (E10, ADR 38 y 39):** `internal/solicitudes` crea, cotiza,
